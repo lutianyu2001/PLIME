@@ -1,0 +1,7 @@
+--- a/engines/fcitx5-rime/src/rimeengine.cpp
++++ b/engines/fcitx5-rime/src/rimeengine.cpp
+@@ -583,3 +583,4 @@
+     bool blockMessage = false;
+     if (messageType == "deploy") {
++        FcitxIpc::recordMemory("deploy-" + messageValue);
+         tipId = "fcitx-rime-deploy";

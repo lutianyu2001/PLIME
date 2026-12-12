@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<resources>
+    <string name="punctuation_pos_top_left">Top Left</string>
+    <string name="plime_key_back">Back</string>
+    <string name="plime_key_space">Space</string>
+    <string name="plime_return_enter">Enter</string>
+    <string name="plime_return_newline">Newline</string>
+    <string name="plime_return_go">Go</string>
+    <string name="plime_return_search">Search</string>
+    <string name="plime_return_send">Send</string>
+    <string name="plime_return_done">Done</string>
+    <string name="plime_picker_symbol">Symbols</string>
+    <string name="plime_picker_emoji">Emoji</string>
+    <string name="plime_picker_emoticon">Emoticons</string>
+    <string name="plime_symbol_recent">Frequent</string>
+    <string name="plime_symbol_punctuation">Punct</string>
+    <string name="plime_symbol_bracket">Brackets</string>
+    <string name="plime_symbol_arrow">Arrows</string>
+    <string name="plime_symbol_math">Math</string>
+    <string name="plime_symbol_ordinal">Numbers</string>
+    <string name="plime_symbol_other">Shapes</string>
+    <string name="plime_symbol_fullwidth">Full</string>
+    <string name="plime_switch_ascii_mode">Chinese / English letters</string>
+    <string name="plime_switch_ascii_punct">Chinese / English punctuation</string>
+    <string name="plime_switch_traditionalization">Simplified / traditional</string>
+    <string name="plime_switch_emoji">Emoji candidates: off / on</string>
+    <string name="plime_switch_full_shape">Half / full width</string>
+    <string name="plime_symbols_chinese">Chinese</string>
+    <string name="plime_symbols_english">English</string>
+    <string name="plime_symbols_web">Web</string>
+    <string name="plime_symbols_math">Math</string>
+    <string name="plime_symbols_scripts">Scripts</string>
+    <string name="plime_symbols_numbered">Numbered</string>
+    <string name="plime_symbols_phonetic">IPA</string>
+    <string name="plime_symbols_hiragana">Hiragana</string>
+    <string name="plime_symbols_katakana">Katakana</string>
+    <string name="plime_symbols_arrows">Arrows</string>
+    <string name="plime_symbols_special">Shapes</string>
+    <string name="plime_symbols_pinyin">Pinyin</string>
+    <string name="plime_symbols_vertical">Vertical</string>
+    <string name="plime_symbols_radicals">Radicals</string>
+    <string name="plime_symbols_greek">Greek</string>
+    <string name="plime_symbols_latin">Latin</string>
+    <string name="plime_symbols_box">Box</string>
+    <string name="plime_symbols_kaomoji">Kaomoji</string>
+    <string name="plime_caret_slide">Slide sideways to move the caret</string>
+    <string name="plime_caret_slide_letters">Letters and space</string>
+    <string name="plime_caret_slide_space">Space only</string>
+    <string name="plime_caret_slide_off">Off</string>
+</resources>

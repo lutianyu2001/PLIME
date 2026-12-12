@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<resources>
+    <string name="punctuation_pos_top_left">左上</string>
+    <string name="plime_key_back">返回</string>
+    <string name="plime_key_space">空格</string>
+    <string name="plime_return_enter">确认</string>
+    <string name="plime_return_newline">换行</string>
+    <string name="plime_return_go">前往</string>
+    <string name="plime_return_search">搜索</string>
+    <string name="plime_return_send">发送</string>
+    <string name="plime_return_done">完成</string>
+    <string name="plime_picker_symbol">符号</string>
+    <string name="plime_picker_emoji">表情</string>
+    <string name="plime_picker_emoticon">颜文字</string>
+    <string name="plime_symbol_recent">常用</string>
+    <string name="plime_symbol_punctuation">标点</string>
+    <string name="plime_symbol_bracket">括号</string>
+    <string name="plime_symbol_arrow">箭头</string>
+    <string name="plime_symbol_math">数学</string>
+    <string name="plime_symbol_ordinal">序号</string>
+    <string name="plime_symbol_other">图形</string>
+    <string name="plime_symbol_fullwidth">全角</string>
+    <string name="plime_switch_ascii_mode">中英文切换</string>
+    <string name="plime_switch_ascii_punct">中英文标点</string>
+    <string name="plime_switch_traditionalization">简繁切换</string>
+    <string name="plime_switch_emoji">emoji 候选</string>
+    <string name="plime_switch_full_shape">全半角</string>
+    <string name="plime_symbols_chinese">中文</string>
+    <string name="plime_symbols_english">英文</string>
+    <string name="plime_symbols_web">网络</string>
+    <string name="plime_symbols_math">数学</string>
+    <string name="plime_symbols_scripts">角标</string>
+    <string name="plime_symbols_numbered">序号</string>
+    <string name="plime_symbols_phonetic">音标</string>
+    <string name="plime_symbols_hiragana">平假</string>
+    <string name="plime_symbols_katakana">片假</string>
+    <string name="plime_symbols_arrows">箭头</string>
+    <string name="plime_symbols_special">特殊</string>
+    <string name="plime_symbols_pinyin">拼音</string>
+    <string name="plime_symbols_vertical">竖标</string>
+    <string name="plime_symbols_radicals">部首</string>
+    <string name="plime_symbols_greek">希腊</string>
+    <string name="plime_symbols_latin">拉丁</string>
+    <string name="plime_symbols_box">制表</string>
+    <string name="plime_symbols_kaomoji">表情</string>
+    <string name="plime_caret_slide">横滑移动光标</string>
+    <string name="plime_caret_slide_letters">字母和空格</string>
+    <string name="plime_caret_slide_space">仅空格</string>
+    <string name="plime_caret_slide_off">关闭</string>
+</resources>

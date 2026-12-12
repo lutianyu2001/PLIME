@@ -1,0 +1,2082 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1e2f3b4..40e5b35 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,7 +25,7 @@ execute_process(
+     COMMAND_ERROR_IS_FATAL ANY
+ )
+ 
+-set(BUNDLE_IDENTIFIER "org.fcitx.Fcitx5")
++set(BUNDLE_IDENTIFIER "io.github.lutianyu2001.plime" CACHE STRING "")
+ set(BUNDLE_NAME "Fcitx5")
+ 
+ list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+diff --git a/assets/app.entitlements b/assets/app.entitlements
+index 3dfe4f1..b5a3f9b 100644
+--- a/assets/app.entitlements
++++ b/assets/app.entitlements
+@@ -4,7 +4,7 @@
+ <dict>
+   <key>com.apple.security.application-groups</key>
+   <array>
+-    <string>group.org.fcitx.Fcitx5</string>
++    <string>group.io.github.lutianyu2001.plime</string>
+   </array>
+ </dict>
+ </plist>
+diff --git a/assets/keyboard.entitlements b/assets/keyboard.entitlements
+index 3dfe4f1..b5a3f9b 100644
+--- a/assets/keyboard.entitlements
++++ b/assets/keyboard.entitlements
+@@ -4,7 +4,7 @@
+ <dict>
+   <key>com.apple.security.application-groups</key>
+   <array>
+-    <string>group.org.fcitx.Fcitx5</string>
++    <string>group.io.github.lutianyu2001.plime</string>
+   </array>
+ </dict>
+ </plist>
+diff --git a/cmake/MacOSXBundleInfo.plist.in b/cmake/MacOSXBundleInfo.plist.in
+index 9b228ae..4e9d063 100644
+--- a/cmake/MacOSXBundleInfo.plist.in
++++ b/cmake/MacOSXBundleInfo.plist.in
+@@ -7,7 +7,7 @@
+   <key>CFBundleName</key>
+   <string>@BUNDLE_NAME@</string>
+   <key>CFBundleDisplayName</key>
+-  <string>@BUNDLE_NAME@</string>
++  <string>PLIME</string>
+   <key>CFBundleVersion</key>
+   <string>@PROJECT_VERSION@</string>
+   <key>CFBundleShortVersionString</key>
+@@ -39,7 +39,7 @@
+       <string>AppIcon</string>
+     </dict>
+   </dict>
+-  <!-- Register fcitx:// scheme. -->
++  <!-- Register plime:// scheme. -->
+   <key>CFBundleURLTypes</key>
+   <array>
+     <dict>
+@@ -47,11 +47,11 @@
+       <string>@BUNDLE_IDENTIFIER@</string>
+       <key>CFBundleURLSchemes</key>
+       <array>
+-        <string>fcitx</string>
++        <string>plime</string>
+       </array>
+     </dict>
+   </array>
+-  <!-- Recognize fcitx:// scheme. -->
++  <!-- Recognize plime:// scheme. -->
+   <key>UIApplicationSceneManifest</key>
+   <dict>
+     <key>UIApplicationSupportsMultipleScenes</key>
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 7c6b1c3..7028339 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_library(SwiftUtil util.swift logging.swift locale.swift ClipboardStore.swift ClipboardSync.swift ClipboardTransport.swift ClipboardSuggestion.swift ClipboardShare.swift ClipboardEdit.swift)
++add_library(SwiftUtil util.swift logging.swift locale.swift ClipboardStore.swift ClipboardSync.swift ClipboardTransport.swift ClipboardSuggestion.swift ClipboardShare.swift ClipboardEdit.swift MemoryStats.swift)
+ set_target_properties(SwiftUtil PROPERTIES Swift_MODULE_NAME SwiftUtil)
+ target_link_libraries(SwiftUtil PUBLIC GRDB)
+ 
+diff --git a/common/runtime-api.h b/common/runtime-api.h
+index 342b3cc..cf563d1 100644
+--- a/common/runtime-api.h
++++ b/common/runtime-api.h
+@@ -26,6 +26,7 @@ bool isClipboardSuggestionEnabled();
+ int getClipboardSuggestionTimeout();
+ std::string filterClipboardEntry(const char *text);
+ void reload();
++void releaseRimeSessions();
+ void toggle();
+ 
+ void setCurrentInputMethod(const char *inputMethod);
+diff --git a/common/runtime_keyboard.cpp b/common/runtime_keyboard.cpp
+index 44ee7fe..6c5b8ae 100644
+--- a/common/runtime_keyboard.cpp
++++ b/common/runtime_keyboard.cpp
+@@ -146,6 +146,15 @@ void reload() {
+     });
+ }
+ 
++// Returns once Rime's sessions are gone, and with them its user dictionary is closed.
++void releaseRimeSessions() {
++    with_fcitx([] {
++        if (auto *rime = instance->addonManager().addon("rime")) {
++            rime->setSubConfig("release", fcitx::RawConfig());
++        }
++    });
++}
++
+ void toggle() {
+     dispatcher->schedule([] { instance->toggle(); });
+ }
+diff --git a/common/util.swift b/common/util.swift
+index e936ef6..ca1c6f1 100644
+--- a/common/util.swift
++++ b/common/util.swift
+@@ -8,7 +8,7 @@ public let documents = FileManager.default.urls(for: .documentDirectory, in: .us
+ public let appGroup =
+   useAppGroup
+   ? (FileManager.default.containerURL(
+-    forSecurityApplicationGroupIdentifier: "group.org.fcitx.Fcitx5") ?? documents) : documents
++    forSecurityApplicationGroupIdentifier: "group.io.github.lutianyu2001.plime") ?? documents) : documents
+ public let appGroupConfig = appGroup.appendingPathComponent("config")
+ public let appGroupTmp = appGroup.appendingPathComponent("tmp")
+ public let appGroupData = appGroup.appendingPathComponent("data")
+@@ -166,3 +166,6 @@ public let syncConfigChunkSize = 256 * 1024
+ public func getKeyboardDisplayName(_ bundleURL: URL) -> String {
+   Bundle(url: bundleURL)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? ""
+ }
++
++/// The keys on which a sideways slide moves the cursor, as the setting says
++@MainActor public var caretSlideKeys = (letters: true, space: true)
+diff --git a/iosfrontend/iosfrontend.cpp b/iosfrontend/iosfrontend.cpp
+index dbe23ad..76c67a2 100644
+--- a/iosfrontend/iosfrontend.cpp
++++ b/iosfrontend/iosfrontend.cpp
+@@ -17,12 +17,19 @@ IosFrontend::IosFrontend(Instance *instance)
+ 
+ void IosFrontend::reloadConfig() {
+     readAsIni(config_, ConfPath);
+-    SwiftFrontend::setClipboardHistoryLimit(*config_.clipboard->historyLimit);
++    applyConfig();
+ }
+ 
+ void IosFrontend::save() {
+     safeSaveAsIni(config_, ConfPath);
++    applyConfig();
++}
++
++void IosFrontend::applyConfig() {
+     SwiftFrontend::setClipboardHistoryLimit(*config_.clipboard->historyLimit);
++    auto slide = *config_.keyboard->caretSlide;
++    SwiftFrontend::setCaretSlide(slide == CaretSlide::LettersAndSpace,
++                                 slide != CaretSlide::Off);
+ }
+ 
+ void IosFrontend::setConfig(const RawConfig &config) {
+@@ -31,7 +38,10 @@ void IosFrontend::setConfig(const RawConfig &config) {
+ }
+ 
+ const Configuration *IosFrontend::getSubConfig(const std::string &path) const {
+-    return path == "Clipboard" ? &*config_.clipboard : nullptr;
++    if (path == "Clipboard") {
++        return &*config_.clipboard;
++    }
++    return path == "Keyboard" ? &*config_.keyboard : nullptr;
+ }
+ 
+ void IosFrontend::setSubConfig(const std::string &path,
+@@ -39,6 +49,9 @@ void IosFrontend::setSubConfig(const std::string &path,
+     if (path == "Clipboard") {
+         config_.clipboard.mutableValue()->load(config, true);
+         save();
++    } else if (path == "Keyboard") {
++        config_.keyboard.mutableValue()->load(config, true);
++        save();
+     }
+ }
+ 
+@@ -161,8 +174,9 @@ IosInputContext::IosInputContext(IosFrontend *frontend,
+                                  const std::string &documentIdentifier)
+     : InputContext(inputContextManager, program), frontend_(frontend),
+       documentIdentifier_(documentIdentifier) {
+-    CapabilityFlags flags = CapabilityFlag::Preedit;
+-    flags |= CapabilityFlag::SurroundingText;
++    // Without CapabilityFlag::Preedit: what is being typed shows above the
++    // candidates and stays out of the text field until it is committed.
++    CapabilityFlags flags = CapabilityFlag::SurroundingText;
+     setCapabilityFlags(flags);
+     created();
+     auto count = ++liveInputContextCount;
+diff --git a/iosfrontend/iosfrontend.h b/iosfrontend/iosfrontend.h
+index 41e3531..9dd46a9 100644
+--- a/iosfrontend/iosfrontend.h
++++ b/iosfrontend/iosfrontend.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <fcitx-config/configuration.h>
++#include <fcitx-config/enum.h>
+ #include <fcitx-config/iniparser.h>
+ #include <fcitx-utils/i18n.h>
+ #include <fcitx/addonfactory.h>
+@@ -37,8 +38,22 @@ FCITX_CONFIGURATION(
+                                           _("Remove tracking parameters"),
+                                           true};);
+ 
+-FCITX_CONFIGURATION(IosFrontendConfig, Option<IosClipboardConfig> clipboard{
+-                                           this, "Clipboard", _("Clipboard")};);
++enum class CaretSlide { LettersAndSpace, Space, Off };
++
++FCITX_CONFIG_ENUM_NAME_WITH_I18N(CaretSlide, N_("Letters and space"),
++                                 N_("Space only"), N_("Off"))
++
++FCITX_CONFIGURATION(
++    IosKeyboardConfig,
++    OptionWithAnnotation<CaretSlide, CaretSlideI18NAnnotation> caretSlide{
++        this, "CaretSlide", _("Slide sideways to move the caret"),
++        CaretSlide::LettersAndSpace};);
++
++FCITX_CONFIGURATION(IosFrontendConfig,
++                    Option<IosClipboardConfig> clipboard{this, "Clipboard",
++                                                         _("Clipboard")};
++                    Option<IosKeyboardConfig> keyboard{this, "Keyboard",
++                                                       _("Keyboard")};);
+ 
+ class IosFrontend : public AddonInstance {
+   public:
+@@ -90,6 +105,8 @@ class IosFrontend : public AddonInstance {
+                                const std::string &documentIdentifier);
+ 
+   private:
++    void applyConfig();
++
+     Instance *instance_;
+     IosFrontendConfig config_;
+     FocusGroup focusGroup_;
+diff --git a/iosfrontend/iosfrontend.swift b/iosfrontend/iosfrontend.swift
+index af9b7b0..d571b35 100644
+--- a/iosfrontend/iosfrontend.swift
++++ b/iosfrontend/iosfrontend.swift
+@@ -10,6 +10,13 @@ public func setClipboardHistoryLimit(_ limit: Int32) {
+   }
+ }
+ 
++/// The keys on which a sideways slide moves the cursor
++public func setCaretSlide(_ letters: Bool, _ space: Bool) {
++  DispatchQueue.main.async {
++    caretSlideKeys = (letters, space)
++  }
++}
++
+ @MainActor
+ private weak var client: FcitxProtocol?
+ 
+diff --git a/ipc/ipc.swift b/ipc/ipc.swift
+index 255849f..9ac28f2 100644
+--- a/ipc/ipc.swift
++++ b/ipc/ipc.swift
+@@ -14,12 +14,20 @@ public func openURL(_ urlString: String) {
+   Task { @MainActor in
+     // Check before canOpenURL, which may itself fail without keyboard full access.
+     guard openURLPermissionCheck?() ?? true else { return }
++    // plime:// between the keyboard and the app, so that a Fcitx5 app on the same phone does not take it
++    let urlString = urlString.replacingOccurrences(
++      of: "fcitx://", with: "plime://", options: .anchored)
+     if let url = URL(string: urlString), UIApplication.shared.canOpenURL(url) {
+       UIApplication.shared.open(url, options: [:], completionHandler: nil)
+     }
+   }
+ }
+ 
++/// For the engines' C++ code: writes a memory reading with what happened.
++public func recordMemory(_ event: String) {
++  MemoryRecorder.shared.record(event)
++}
++
+ public struct KeyboardInfo {
+   public let id: String
+   public let displayName: String
+diff --git a/keyboard/Info.plist.in b/keyboard/Info.plist.in
+index b627675..acc1370 100644
+--- a/keyboard/Info.plist.in
++++ b/keyboard/Info.plist.in
+@@ -7,7 +7,7 @@
+   <key>CFBundleName</key>
+   <string>@keyboard@</string>
+   <key>CFBundleDisplayName</key>
+-  <string>@keyboard@</string>
++  <string>PLIME</string>
+   <key>CFBundleVersion</key>
+   <string>@PROJECT_VERSION@</string>
+   <key>CFBundleShortVersionString</key>
+diff --git a/keyboard/KeyboardViewController.swift b/keyboard/KeyboardViewController.swift
+index ac8648e..c8f5d10 100644
+--- a/keyboard/KeyboardViewController.swift
++++ b/keyboard/KeyboardViewController.swift
+@@ -36,6 +36,42 @@ private func currentProcessStartTime() -> Date? {
+       + TimeInterval(startTime.tv_usec) / 1_000_000)
+ }
+ 
++/// iOS ends a process that it suspends with a file locked (0xDEAD10CC), in the App Group's container or, without one,
++/// its own, and Rime keeps a lock on its user dictionary for as long as a session is open. So the sessions are closed
++/// once no keyboard is shown: after two seconds, since going from one text field to the next hides the keyboard for a
++/// moment too, or at once when iOS is about to suspend the process.
++private final class ShownKeyboards: @unchecked Sendable {
++  private let lock = NSLock()
++  // A new keyboard may appear before the old one disappears.
++  private var shown = Set<String>()
++  private var changes = 0
++
++  func insert(_ id: String) {
++    lock.withLock {
++      shown.insert(id)
++      changes += 1
++    }
++  }
++
++  func remove(_ id: String) {
++    let change: Int? = lock.withLock {
++      guard shown.remove(id) != nil, shown.isEmpty else { return nil }
++      changes += 1
++      return changes
++    }
++    guard let change else { return }
++    ProcessInfo.processInfo.performExpiringActivity(withReason: "close the user dictionary") {
++      expired in
++      if !expired { Thread.sleep(forTimeInterval: 2) }
++      if self.lock.withLock({ self.changes == change }) {
++        Fcitx.releaseRimeSessions()
++      }
++    }
++  }
++}
++
++private let shownKeyboards = ShownKeyboards()
++
+ @MainActor
+ class KeyboardViewController: UIInputViewController, FcitxProtocol {
+   private struct InputTraitsState: Equatable {
+@@ -335,12 +371,14 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
+       KeyboardViewController.firstLoad = false
+       logPaths()
+       redirectStderr()
++      MemoryRecorder.shared.start(Self.keyboard)
+       initProfile()
+       // TODO: (this is tested in simulator) when user changes app locale in Settings,
+       // app and keyboards are killed, but only if app is started first can it sync
+       // locale to keyboards. Need to find a way to update locale on viewWillAppear.
+       setLocale(syncLocale())
+       startKeyboardFcitx(appBundlePath, "\(Bundle.main.bundlePath)/share", appGroup.path)
++      MemoryRecorder.shared.record("engine")
+     }
+ 
+     // Spotlight shows that system keyboard has transparent background.
+@@ -387,6 +425,7 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
+ 
+   override func viewWillAppear(_ animated: Bool) {
+     FCITX_INFO("viewWillAppear \(self.uuid)")
++    shownKeyboards.insert(uuid)
+     acceptsFcitxCommands = false
+     SwiftFrontend.setClient(self)
+     KeyboardUI.setClient(self)
+@@ -428,9 +467,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
+       startClipboardMonitoring()
+     }
+     startDocumentPolling()
++    MemoryRecorder.shared.record("appear")
+   }
+ 
+   override func viewWillDisappear(_ animated: Bool) {
++    MemoryRecorder.shared.record("disappear")
+     FCITX_INFO("viewWillDisappear \(self.uuid)")
+     super.viewWillDisappear(animated)
+     acceptsFcitxCommands = false
+@@ -440,9 +481,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
+     stopClipboardMonitoring()
+     vm.hideClipboardSuggestion()
+     uninstallHostingController()
++    shownKeyboards.remove(uuid)
+   }
+ 
+   deinit {
++    shownKeyboards.remove(uuid)
+     if countedAsLive {
+       Fcitx.destroyInputContext(uuid)
+       Self.liveControllerCount -= 1
+@@ -450,6 +493,11 @@ class KeyboardViewController: UIInputViewController, FcitxProtocol {
+     }
+   }
+ 
++  override func didReceiveMemoryWarning() {
++    super.didReceiveMemoryWarning()
++    MemoryRecorder.shared.record("warning")
++  }
++
+   override func viewWillLayoutSubviews() {
+     FCITX_INFO("viewWillLayoutSubviews \(self.uuid)")
+     super.viewWillLayoutSubviews()
+diff --git a/keyboard/SyncConfig.swift b/keyboard/SyncConfig.swift
+index 45543ab..b2d5f32 100644
+--- a/keyboard/SyncConfig.swift
++++ b/keyboard/SyncConfig.swift
+@@ -93,7 +93,14 @@ private func downloadFile(_ path: String) async -> Bool {
+ }
+ 
+ private func reportDone(_ keyboard: String) async {
+-  let url = generateURL("/done", params: ["keyboard": keyboard])
++  // Without an App Group the app cannot read the keyboard's file of memory readings.
++  let memory = MemorySummary.read(keyboard)
++  let url = generateURL(
++    "/done",
++    params: [
++      "keyboard": keyboard, "current": String(memory?.current ?? 0),
++      "peak": String(memory?.peak ?? 0), "limit": String(memory?.limit ?? 0),
++    ])
+   let _ = try? await URLSession.shared.data(from: url)
+ }
+ 
+diff --git a/po/zh_CN.po b/po/zh_CN.po
+index a9dc72a..cf0dcf2 100644
+--- a/po/zh_CN.po
++++ b/po/zh_CN.po
+@@ -42,3 +42,23 @@ msgstr "清除追踪参数"
+ #: iosfrontend/iosfrontend.h
+ msgid "Clipboard"
+ msgstr "剪贴板"
++
++#: iosfrontend/iosfrontend.h
++msgid "Letters and space"
++msgstr "字母和空格"
++
++#: iosfrontend/iosfrontend.h
++msgid "Space only"
++msgstr "仅空格"
++
++#: iosfrontend/iosfrontend.h
++msgid "Off"
++msgstr "关闭"
++
++#: iosfrontend/iosfrontend.h
++msgid "Slide sideways to move the caret"
++msgstr "横滑移动光标"
++
++#: iosfrontend/iosfrontend.h
++msgid "Keyboard"
++msgstr "键盘"
+diff --git a/src/AboutView.swift b/src/AboutView.swift
+index 92a1e55..497b6f7 100644
+--- a/src/AboutView.swift
++++ b/src/AboutView.swift
+@@ -20,7 +20,7 @@ struct AboutView: View {
+     GeometryReader { geometry in
+       let isPortrait = geometry.size.height > geometry.size.width
+       let texts = VStack(spacing: 8) {
+-        Text(String("Fcitx5 iOS"))  // no i18n by design
++        Text(String("PLIME"))  // no i18n by design
+           .font(.system(size: 32))
+ 
+         if appGroupAvailable {
+@@ -29,7 +29,7 @@ struct AboutView: View {
+           Text("Unsigned")
+         }
+ 
+-        urlButton(String(commit.prefix(7)), sourceRepo + "/commit/" + commit)
++        urlButton("Fcitx5 iOS " + commit.prefix(7), sourceRepo + "/commit/" + commit)
+ 
+         Text(getDate())
+ 
+diff --git a/src/App.swift b/src/App.swift
+index 43bd577..eabed21 100644
+--- a/src/App.swift
++++ b/src/App.swift
+@@ -13,7 +13,9 @@ struct Fcitx5App: App {
+   var body: some Scene {
+     WindowGroup {
+       EmptyView().onOpenURL { url in
+-        SceneDelegate.contentView?.handleURL(url)
++        let uri = url.absoluteString.replacingOccurrences(
++          of: "plime://", with: "fcitx://", options: .anchored)
++        SceneDelegate.contentView?.handleURL(URL(string: uri) ?? url)
+       }.onChange(of: scenePhase) { newPhase in
+         if newPhase == .active {
+           FCITX_INFO("App is active")
+diff --git a/src/AppDelegate.swift b/src/AppDelegate.swift
+index fd165c2..9ca526e 100644
+--- a/src/AppDelegate.swift
++++ b/src/AppDelegate.swift
+@@ -30,6 +30,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
+     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+   ) -> Bool {
+     logPaths()
++    MemoryRecorder.shared.start("app")
+     // Import files before fcitx scans input methods and reads its configuration.
+     let appGroupChanged = syncDocumentsToAppGroup()
+     initProfile()
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 8151562..ecdf2e2 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -25,6 +25,7 @@ add_executable(${BUNDLE_NAME} MACOSX_BUNDLE
+     SceneDelegate.swift
+     DataManager.swift
+     ActivityView.swift
++    MemoryView.swift
+     BackupArchive.swift
+     DatabaseBackup.swift
+     ${CONFIG_UI_FILES}
+diff --git a/src/ContentView.swift b/src/ContentView.swift
+index f1ec2aa..c7700ff 100644
+--- a/src/ContentView.swift
++++ b/src/ContentView.swift
+@@ -104,6 +104,11 @@ struct ContentView: View {
+         }
+ 
+         Section {
++          ConfigLinkView(
++            title: getLocale().hasPrefix("zh") ? "键盘" : "Keyboard",
++            uri: "fcitx://config/addon/iosfrontend/Keyboard"
++          )
++          .accessibilityIdentifier("Keyboard")
+           ConfigLinkView(
+             title: NSLocalizedString("Clipboard", comment: ""),
+             uri: "fcitx://config/addon/iosfrontend/Clipboard"
+@@ -113,12 +118,16 @@ struct ContentView: View {
+             Text("Data Manager")
+           }
+           .accessibilityIdentifier("Data Manager")
++          NavigationLink(destination: MemoryView()) {
++            Text("Memory")
++          }
++          .accessibilityIdentifier("Memory")
+           NavigationLink(destination: AboutView()) {
+             Text("About")
+           }
+         }
+       }
+-      .navigationTitle(NSLocalizedString("Fcitx5", comment: ""))
++      .navigationTitle("PLIME")
+       .navigationDestination(isPresented: $showClipboardSync) {
+         SyncConfigView()
+       }
+diff --git a/src/SyncConfigView.swift b/src/SyncConfigView.swift
+index 2b079a9..d51120b 100644
+--- a/src/SyncConfigView.swift
++++ b/src/SyncConfigView.swift
+@@ -135,6 +135,12 @@ final class ServerManager: Sendable {
+ 
+   private static func doneHandler(_ request: HttpRequest) -> HttpResponse {
+     let keyboard = request.queryParams.first { $0.0 == "keyboard" }?.1 ?? ""
++    let figure = { name in request.queryParams.first { $0.0 == name }.flatMap { UInt64($0.1) } }
++    if let current = figure("current"), let peak = figure("peak"), let limit = figure("limit"),
++      current > 0, listKeyboards().contains(keyboard)
++    {
++      MemorySummary(current: current, peak: peak, limit: limit == 0 ? nil : limit).write(keyboard)
++    }
+     Task { @MainActor in
+       ServerManager.onDone?(keyboard)
+     }
+@@ -183,7 +189,7 @@ struct SyncConfigView: View {
+           .fill(hasFullAccess == true ? Color.green : Color.red)
+           .frame(width: 12, height: 12)
+         if hasFullAccess == nil {
+-          Text("Please switch to a Fcitx5 keyboard")
++          Text("Please switch to the PLIME keyboard")
+         } else if hasFullAccess == true {
+           Text("Keyboard has full access")
+         } else {
+diff --git a/uipanel/Bubble.swift b/uipanel/Bubble.swift
+index 77bd9b1..3eec632 100644
+--- a/uipanel/Bubble.swift
++++ b/uipanel/Bubble.swift
+@@ -174,7 +174,7 @@ struct BubbleView: View {
+           .frame(height: h * 0.25)
+       }.frame(height: h * 0.3)
+     } else {
+-      Text(item.label ?? "").font(.system(size: fontSize ?? h * 0.25).weight(.light))
++      Text(item.label ?? "").font(.system(size: fontSize ?? h * 0.25))
+     }
+   }
+ 
+@@ -191,7 +191,8 @@ struct BubbleView: View {
+         .shadow(color: shadow, radius: shadowRadius)
+         .frame(width: (1 + 2 * sideRatio) * width, height: h)
+         .overlay(
+-          Text(label).font(.system(size: h * 0.4).weight(.light))
++          Text(label).font(.system(size: 28 * plimeScale(height)))
++            .foregroundColor(highlightForeground)
+             .offset(y: -h / 4)
+         )
+         .position(x: x + offsetX, y: y - (h - height) / 2)
+@@ -204,7 +205,8 @@ struct BubbleView: View {
+         .shadow(color: shadow, radius: shadowRadius)
+         .frame(width: width, height: h)
+         .overlay(
+-          Text(text).font(.system(size: fontSize ?? h * 0.25).weight(.light))
++          Text(text).font(.system(size: fontSize ?? h * 0.25))
++            .foregroundColor(highlightForeground)
+             .offset(y: -h / 4)
+         )
+         .position(x: x, y: y - (h - height) / 2)
+@@ -222,11 +224,11 @@ struct BubbleView: View {
+               itemView(item, h)
+                 .frame(width: cellWidth)
+                 .condition(!singleTextItem && i == highlight) {
+-                  $0.foregroundColor(.white).background(highlightBackground)
++                  $0.foregroundColor(background).background(highlightForeground)
+                 }
+                 .cornerRadius(keyCornerRadius)
+             }
+-          }.offset(y: -h / 4)
++          }.foregroundColor(highlightForeground).offset(y: -h / 4)
+         )
+         .position(x: x + offsetCell + offsetX, y: y - (h - height) / 2)
+     }
+diff --git a/uipanel/CMakeLists.txt b/uipanel/CMakeLists.txt
+index 00c3a88..80b8256 100644
+--- a/uipanel/CMakeLists.txt
++++ b/uipanel/CMakeLists.txt
+@@ -26,6 +26,9 @@ add_library(KeyboardUI STATIC
+     ReturnBar.swift
+     Sync.swift
+     ui.swift
++    PlimeTheme.swift
++    PlimeNumpad.swift
++    PlimeSymbols.swift
+     height.swift
+ )
+ set_target_properties(KeyboardUI PROPERTIES Swift_MODULE_NAME KeyboardUI)
+diff --git a/uipanel/Candidate.swift b/uipanel/Candidate.swift
+index 71632b5..a4e6fe4 100644
+--- a/uipanel/Candidate.swift
++++ b/uipanel/Candidate.swift
+@@ -20,12 +20,19 @@ struct CandidateView: View {
+   let inputContext: String
+   let index: Int
+   let highlighted: Int
++  /// the pill's height in the bar; nil in the expanded list
++  var height: CGFloat? = nil
+   @State private var isPressed = false
+ 
+   var body: some View {
+-    Text(text).font(.system(size: candidateFontSize))
++    Text(text).font(.system(size: height == nil ? expandedCandidateFontSize : candidateFontSize))
++      .lineLimit(1)
+       .padding([.leading, .trailing], candidateHorizontalPadding)
+-      .padding([.top, .bottom], candidateVerticalPadding)
++      .padding([.top, .bottom], height == nil ? candidateVerticalPadding : 0)
++      .frame(height: height)
++      .foregroundColor(
++        index == highlighted || isPressed ? highlightForeground : getNormalForeground(colorScheme)
++      )
+       .background(index == highlighted || isPressed ? getHighlightBackground(colorScheme) : .clear)
+       .cornerRadius(keyCornerRadius)
+       .onTapGesture {
+diff --git a/uipanel/CandidateBar.swift b/uipanel/CandidateBar.swift
+index 68b0502..fd53f84 100644
+--- a/uipanel/CandidateBar.swift
++++ b/uipanel/CandidateBar.swift
+@@ -1,14 +1,9 @@
+ import SwiftUI
+ import UIPanel
+ 
+-let auxPreeditRatio = 0.32  // Same with fcitx5-keyboard-web
+ let candidateCountInRow = 10
+ let candidateCountInScreen = 36
+-let expandIconRatio = 0.3
+-let expandButtonRatio = 0.8
+-let expandDividerRatio = 0.6
+-let expandDividerColor = Color(
+-  .sRGB, red: 179 / 255.0, green: 180 / 255.0, blue: 186 / 255.0, opacity: 1)
++let expandedButtonColumnRatio = 29.0 / 183
+ 
+ private func preeditWithCaret(_ preedit: String, _ caret: Int) -> String {
+   if preedit.isEmpty {
+@@ -45,9 +40,6 @@ struct CandidateBarView: View {
+   let scrollEnd: Bool
+   let hasPrev: Bool
+   let hasNext: Bool
+-  let enterLabel: String
+-  let enterHighlight: Bool
+-  let hasPreedit: Bool
+   @Binding var expanded: Bool
+   @Binding var pendingScroll: Int
+   @State private var visibleRows = Set<Int>()
+@@ -83,87 +75,76 @@ struct CandidateBarView: View {
+   }
+ 
+   var body: some View {
+-    let barHeight = getBarHeight(totalHeight)
+-    let keyboardHeight = getKeyboardHeight(totalHeight)
+-    let hasAuxPreedit = !auxUp.isEmpty || !preedit.isEmpty
+-    let barHeightExcludePreedit = hasAuxPreedit ? barHeight * (1 - auxPreeditRatio) : barHeight
+-    let marginTop = max((5 * barHeightExcludePreedit - keyboardHeight) / 11, 0)
+-    let paddingBottom = max((keyboardHeight - 5 * barHeightExcludePreedit) / 6, 0)
+-    let expandedListHeight = barHeightExcludePreedit + keyboardHeight - marginTop
+-    let expandedCandidateHeight = expandedListHeight / 6 - paddingBottom
+-    let expandedListWidth = width * 4 / 5
++    let barHeight = getToolbarHeight(totalHeight)
++    let expandedHeight = barHeight + getKeyboardHeight(totalHeight)
++    let buttonColumnWidth = width * expandedButtonColumnRatio
++    let expandedListWidth = expandedCandidateListWidth(width)
+     let tabActionColumnWidth = expandedListWidth / 6
+     let candidateListWidth =
+       tabActions.isEmpty ? expandedListWidth : expandedListWidth - tabActionColumnWidth
+ 
+     ScrollViewReader { proxy in
+-      HStack(spacing: 0) {
+-        VStack(alignment: .leading, spacing: 0) {
+-          if hasAuxPreedit {
+-            Text(auxUp + preeditWithCaret(preedit, caret)).font(.system(size: preeditFontSize))
+-              .frame(
+-                height: barHeight * auxPreeditRatio
+-              )
+-              .padding([.leading], 4)
+-          }
++      VStack(spacing: 0) {
++        Text(auxUp + preeditWithCaret(preedit, caret)).font(.system(size: preeditFontSize))
++          .foregroundColor(getNormalForeground(colorScheme))
++          .lineLimit(1).truncationMode(.head)
++          .padding(.leading, 8).padding(.top, 2)
++          .frame(width: width, height: getStripHeight(totalHeight), alignment: .leading)
+ 
+-          if expanded {
+-            if marginTop > 0 {
+-              Spacer().frame(height: marginTop)
++        if expanded {
++          HStack(spacing: 0) {
++            if !tabActions.isEmpty {
++              CandidateTabActionColumnView(
++                inputContext: inputContext, actions: tabActions, width: tabActionColumnWidth,
++                actionHeight: expandedHeight / 7, paddingBottom: 0, height: expandedHeight)
+             }
+-            HStack(spacing: 0) {
+-              if !tabActions.isEmpty {
+-                CandidateTabActionColumnView(
+-                  inputContext: inputContext, actions: tabActions, width: tabActionColumnWidth,
+-                  actionHeight: expandedCandidateHeight,
+-                  paddingBottom: paddingBottom,
+-                  height: expandedListHeight)
+-              }
+-              ScrollView(.vertical) {
+-                LazyVStack(spacing: 0) {
+-                  ForEach(rowItemCount.indices, id: \.self) { row in
+-                    HStack(spacing: 0) {
+-                      ForEach(0..<rowItemCount[row], id: \.self) { col in
+-                        let index = rowItemCount.prefix(row).reduce(0, +) + col
+-                        if index < candidates.count {
+-                          CandidateView(
+-                            text: candidates[index], inputContext: inputContext, index: index,
+-                            highlighted: highlighted
+-                          )
+-                          .frame(minWidth: width / 8).frame(
+-                            height: expandedCandidateHeight
+-                          )
+-                        }
++            ScrollView(.vertical) {
++              LazyVStack(alignment: .leading, spacing: 0) {
++                ForEach(rowItemCount.indices, id: \.self) { row in
++                  HStack(spacing: 0) {
++                    ForEach(0..<rowItemCount[row], id: \.self) { col in
++                      let index = rowItemCount.prefix(row).reduce(0, +) + col
++                      if index < candidates.count {
++                        CandidateView(
++                          text: candidates[index], inputContext: inputContext, index: index,
++                          highlighted: highlighted
++                        )
++                        .frame(minWidth: candidateListWidth / 6)
+                       }
+-                    }.onAppear {
+-                      visibleRows.insert(row)
+-                      if pendingScroll >= 0 && !scrollEnd && row == rowItemCount.count - 5 {
+-                        loadMoreCandidates(candidates.count, candidateCountInScreen)
+-                      }
+-                    }.onDisappear {
+-                      visibleRows.remove(row)
+                     }
+-                    if paddingBottom > 0 {
+-                      Spacer().frame(height: paddingBottom)
++                  }.onAppear {
++                    visibleRows.insert(row)
++                    if pendingScroll >= 0 && !scrollEnd && row == rowItemCount.count - 5 {
++                      loadMoreCandidates(candidates.count, candidateCountInScreen)
+                     }
++                  }.onDisappear {
++                    visibleRows.remove(row)
+                   }
+                 }
+-              }.frame(width: candidateListWidth, height: expandedListHeight)
+-                .scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
+-                .onChange(of: batch) { _ in
+-                  proxy.scrollTo(0, anchor: .leading)
+-                }
+-                .onScrollMetricsChange { scrollMetrics = $0 }
+-            }
+-          } else {
++              }.padding(.top, 3)
++            }.frame(width: candidateListWidth, height: expandedHeight)
++              .scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
++              .onChange(of: batch) { _ in
++                proxy.scrollTo(0, anchor: .leading)
++              }
++              .onScrollMetricsChange { scrollMetrics = $0 }
++              .padding(.leading, 7).padding(.trailing, 4)
++            expandedButtons(proxy, buttonColumnWidth, expandedHeight / 4)
++          }
++        } else {
++          HStack(spacing: 0) {
+             ScrollView(.horizontal) {
+               // Use LazyHStack so that onAppear is triggered only when candidate is scrolled into view.
+               LazyHStack(spacing: candidateGap) {
+                 ForEach(Array(candidates.enumerated()), id: \.offset) { index, candidate in
+                   CandidateView(
+                     text: candidate, inputContext: inputContext, index: index,
+-                    highlighted: highlighted
+-                  ).onAppear {
++                    highlighted: highlighted, height: barHeight - 11
++                  )
++                  // On each candidate, not on the stack: redrawn while a key is down, a lazy stack in a scroll view
++                  // centers its content and loses margins that differ above and below.
++                  .padding(.top, 8).padding(.bottom, 3)
++                  .onAppear {
+                     if pendingScroll >= 0 && !scrollEnd
+                       && index == candidates.count - candidateCountInRow
+                     {
+@@ -172,13 +153,11 @@ struct CandidateBarView: View {
+                   }
+                 }
+                 Spacer()
+-              }.frame(
+-                height: barHeightExcludePreedit
+-              )
+-              // Force re-render, otherwise scrolling to the first candidate may fail due to the first isn't rendered.
+-              .id(batch)
++              }.padding(.leading, 8)
++                .frame(height: barHeight)
++                // Force re-render, otherwise scrolling to the first candidate may fail due to the first isn't rendered.
++                .id(batch)
+             }.scrollIndicators(.hidden)  // Hide scroll bar as native keyboard.
+-              .padding([.leading], columnGap / 2)
+               .onChange(of: [batch, highlighted]) { newValues in
+                 // Watch batch instead of candidates because we don't want to reset on loading more.
+                 let newHighlighted = newValues[1]
+@@ -187,90 +166,62 @@ struct CandidateBarView: View {
+                   newHighlighted,
+                   anchor: newHighlighted == candidates.count - 1 ? .leading : .trailing)
+               }
+-          }
+-        }
+-
+-        let expandButton = VStack {
+-          Image(systemName: expanded ? "chevron.up" : "chevron.down").resizable()
+-            .aspectRatio(contentMode: .fit).frame(width: barHeight * expandIconRatio)
+-        }.frame(width: barHeight * expandButtonRatio, height: barHeight).onTapGesture {
+-          expanded.toggle()
++            if candidates.isEmpty {
++              DismissKeyboardButton().frame(width: width / 8)
++            } else {
++              Image(systemName: "chevron.down").font(.system(size: 16))
++                .foregroundColor(PlimeTheme.of(colorScheme).expandArrow)
++                .padding(.top, 8).padding(.bottom, 3)
++                .frame(width: width / 8, height: barHeight)
++                .contentShape(Rectangle())
++                .onTapGesture { expanded = true }
++            }
++          }.frame(height: barHeight)
+         }
++      }
++    }
++  }
+ 
+-        if expanded {
+-          VStack(alignment: .trailing, spacing: 0) {  // trailing for collapse button
+-            expandButton
+-
+-            let keyHeight = keyboardHeight / 4
+-            let keyWidth = width / 5
+-
+-            Image(systemName: "arrow.up")
+-              .resizable()
+-              .aspectRatio(contentMode: .fit)
+-              .frame(height: keyHeight * 0.4)
+-              .keyProperties(
+-                x: 0, y: 0, width: keyWidth, height: keyHeight,
+-                background: getFunctionBackground(colorScheme),
+-                pressedBackground: getNormalBackground(colorScheme),
+-                foreground: scrollDisabledState.up
+-                  ? disabledForeground : getNormalForeground(colorScheme),
+-                shadow: getShadow(colorScheme),
+-                action: GestureAction(
+-                  onTap: {
+-                    if pendingScroll >= 0 {
+-                      withAnimation {
+-                        proxy.scrollTo(((visibleRows.min() ?? 0) - 1) / 5 * 5, anchor: .top)
+-                      }
+-                    } else {
+-                      page(inputContext, false)
+-                    }
+-                  }
+-                ),
+-                disable: scrollDisabledState.up
+-              )
+-
+-            Image(systemName: "arrow.down")
+-              .resizable()
+-              .aspectRatio(contentMode: .fit)
+-              .frame(height: keyHeight * 0.4)
+-              .keyProperties(
+-                x: 0, y: 0, width: keyWidth, height: keyHeight,
+-                background: getFunctionBackground(colorScheme),
+-                pressedBackground: getNormalBackground(colorScheme),
+-                foreground: scrollDisabledState.down
+-                  ? disabledForeground : getNormalForeground(colorScheme),
+-                shadow: getShadow(colorScheme),
+-                action: GestureAction(
+-                  onTap: {
+-                    if pendingScroll >= 0 {
+-                      withAnimation {
+-                        proxy.scrollTo(((visibleRows.min() ?? 0) + 1) / 5 * 5 + 5, anchor: .top)
+-                      }
+-                    } else {
+-                      page(inputContext, true)
+-                    }
+-                  }
+-                ),
+-                disable: scrollDisabledState.down
+-              )
+-
+-            BackspaceView(x: 0, y: 0, width: keyWidth, height: keyHeight)
+-
+-            EnterView(
+-              x: 0, y: 0, width: keyWidth, height: keyHeight,
+-              label: enterLabel, cr: hasPreedit,
+-              disable: false, highlight: enterHighlight)
++  /// Back, backspace, page up and page down beside the expanded candidates
++  private func expandedButtons(_ proxy: ScrollViewProxy, _ width: CGFloat, _ height: CGFloat)
++    -> some View
++  {
++    ZStack {
++      PlimeTextKeyView(x: 0, y: 0, width: width, height: height, label: "返回", margin: 4) {
++        expanded = false
++      }
++      BackspaceView(
++        x: 0, y: height, width: width, height: height, hMargin: 4, vMargin: 4, fontSize: 17,
++        centerY: 0.53)
++      PlimeIconKeyView(
++        x: 0, y: height * 2, width: width, height: height, icon: "chevron.up", fontSize: 17,
++        margin: 4, disable: scrollDisabledState.up
++      ) {
++        if pendingScroll >= 0 {
++          withAnimation {
++            proxy.scrollTo(((visibleRows.min() ?? 0) - 1) / 5 * 5, anchor: .top)
+           }
+         } else {
+-          if candidates.isEmpty {
+-            DismissKeyboardButton()
+-          } else {
+-            Rectangle().frame(width: 1, height: barHeight * expandDividerRatio).foregroundColor(
+-              expandDividerColor)
+-            expandButton
++          page(inputContext, false)
++        }
++      }
++      PlimeIconKeyView(
++        x: 0, y: height * 3, width: width, height: height, icon: "chevron.down", fontSize: 17,
++        margin: 4, disable: scrollDisabledState.down
++      ) {
++        if pendingScroll >= 0 {
++          withAnimation {
++            proxy.scrollTo(((visibleRows.min() ?? 0) + 1) / 5 * 5 + 5, anchor: .top)
+           }
++        } else {
++          page(inputContext, true)
+         }
+       }
+-    }
++    }.frame(width: width, height: height * 4)
+   }
+ }
++
++/// The expanded list's width: what the column of buttons and the margins leave
++func expandedCandidateListWidth(_ width: CGFloat) -> CGFloat {
++  width * (1 - expandedButtonColumnRatio) - 11
++}
+diff --git a/uipanel/Clipboard.swift b/uipanel/Clipboard.swift
+index 2bbf7b8..0588bd7 100644
+--- a/uipanel/Clipboard.swift
++++ b/uipanel/Clipboard.swift
+@@ -327,7 +327,7 @@ struct ClipboardView: View {
+                   viewModel.clipboardEntries.isEmpty
+                     ? disabledForeground : getNormalForeground(colorScheme)
+                 )
+-                .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++                .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+             }
+             .disabled(viewModel.clipboardEntries.isEmpty)
+           }
+diff --git a/uipanel/Dialog.swift b/uipanel/Dialog.swift
+index 92cfbc5..489001b 100644
+--- a/uipanel/Dialog.swift
++++ b/uipanel/Dialog.swift
+@@ -108,7 +108,7 @@ struct FullAccessDialogView: View {
+     DialogView(
+       width: width, height: height, message: message,
+       detail: NSLocalizedString(
+-        "In the Fcitx5 main app, tap \"Full Access\", then follow the instructions at the bottom of the page.",
++        "In the PLIME app, tap \"Full Access\", then follow the instructions at the bottom of the page.",
+         comment: ""),
+       actions: actions, onDismiss: onDismiss)
+   }
+diff --git a/uipanel/DocumentInfo.swift b/uipanel/DocumentInfo.swift
+index 8f2ea0b..2f9344a 100644
+--- a/uipanel/DocumentInfo.swift
++++ b/uipanel/DocumentInfo.swift
+@@ -159,7 +159,7 @@ struct DocumentInfoView: View {
+         } label: {
+           Image(systemName: "arrow.clockwise")
+             .foregroundColor(.primary)
+-            .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++            .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+         }.accessibilityIdentifier("Refresh document info")
+       }
+     }
+diff --git a/uipanel/Edit.swift b/uipanel/Edit.swift
+index b01af47..127cafc 100644
+--- a/uipanel/Edit.swift
++++ b/uipanel/Edit.swift
+@@ -138,7 +138,8 @@ struct EditKeyView: View {
+   var body: some View {
+     let background = normal ? getNormalBackground(colorScheme) : getFunctionBackground(colorScheme)
+     let pressedBackground =
+-      normal ? getFunctionBackground(colorScheme) : getNormalBackground(colorScheme)
++      normal
++      ? getPressedNormalBackground(colorScheme) : getPressedFunctionBackground(colorScheme)
+     let foreground = getNormalForeground(colorScheme)
+     let size = getKeyboardHeight(totalHeight) / shrink
+     let useWidth = image == "arrowtriangle.up.fill" || image == "arrowtriangle.down.fill"
+diff --git a/uipanel/Key.swift b/uipanel/Key.swift
+index 2dac054..bd09c62 100644
+--- a/uipanel/Key.swift
++++ b/uipanel/Key.swift
+@@ -1,5 +1,6 @@
+ import SwiftUI
+ import SwiftUtil
++import UIPanel
+ 
+ let keyRepeatInterval = 0.08
+ 
+@@ -11,6 +12,14 @@ func getFunctionBackground(_ colorScheme: ColorScheme) -> Color {
+   return colorScheme == .dark ? darkFunctionBackground : lightFunctionBackground
+ }
+ 
++func getPressedNormalBackground(_ colorScheme: ColorScheme) -> Color {
++  return PlimeTheme.of(colorScheme).pressedKey
++}
++
++func getPressedFunctionBackground(_ colorScheme: ColorScheme) -> Color {
++  return PlimeTheme.of(colorScheme).pressedFunctionKey
++}
++
+ func getNormalForeground(_ colorScheme: ColorScheme) -> Color {
+   return colorScheme == .dark ? Color.white : Color.black
+ }
+@@ -62,6 +71,14 @@ private func parseLongPressCells(_ longPress: [String: Any]?) -> [LongPressCell]
+   }
+ }
+ 
++/// A sideways slide on a letter or the space bar: one character a step, in what is being composed or else in the text
++@MainActor
++private func moveCaret(_ step: Int) {
++  for _ in 0..<abs(step) {
++    client.keyPressed("", step > 0 ? "ArrowRight" : "ArrowLeft")
++  }
++}
++
+ struct KeyView: View {
+   @Environment(\.colorScheme) var colorScheme
+   let x: CGFloat
+@@ -76,19 +93,31 @@ struct KeyView: View {
+   let subLabel: [String: String]?
+   let swipeUp: [String: Any]?
+   let longPress: [String: Any]?
+-
+-  private var fontSize: CGFloat {
+-    getKeyLabelFontSize(height)
+-  }
++  var latin = false
++  var fontSize: CGFloat = 18
++  var margin: CGFloat = columnGap
+ 
+   var body: some View {
+     let longPressCells = parseLongPressCells(longPress)
+-    Text(label)
+-      .font(.system(size: fontSize, weight: .regular))
+-      .keyProperties(
+-        x: x, y: y, width: width, height: height,
++    let scale = plimeScale(height)
++    // 仿搜狗 draws the lower-case letters of its English keyboard larger.
++    let isLetter = key.count == 1 && key.first!.isASCII && key.first!.isLetter
++    let small = latin && label.count == 1 && label >= "a" && label <= "z"
++    ZStack {
++      if let stacked = subLabel?["stacked"] {  // 。 with ， above it
++        Text(latin ? "." : label).font(.system(size: 18 * scale))
++          .position(x: width * (latin ? 0.5 : 0.64), y: height * (latin ? 0.54 : 0.45))
++        Text(latin ? "," : stacked).font(.system(size: (latin ? 18 : 16) * scale))
++          .position(x: width * (latin ? 0.5 : 0.6), y: height * (latin ? 0.34 : 0.3))
++      } else {
++        Text(label).font(.system(size: (small ? 22 : fontSize) * scale))
++          .position(x: width / 2, y: height * (small ? 0.48 : 0.5))
++      }
++    }
++    .keyProperties(
++        x: x, y: y, width: width, height: height, hMargin: margin, vMargin: margin,
+         background: getNormalBackground(colorScheme),
+-        pressedBackground: getFunctionBackground(colorScheme),
++        pressedBackground: getPressedNormalBackground(colorScheme),
+         foreground: getNormalForeground(colorScheme),
+         shadow: getShadow(colorScheme),
+         action: GestureAction(
+@@ -96,8 +125,7 @@ struct KeyView: View {
+             return {
+               vm.resetLayerIfNotLocked()
+               if forward {
+-                client.resetInput()
+-                client.forwardKey(key, code)
++                plimeCommit(key)
+               } else {
+                 client.keyPressed(key, code)
+               }
+@@ -114,9 +142,12 @@ struct KeyView: View {
+             {
+               executeActions(actions)
+             }
+-          }
++          },
++          canSlide: { caretSlideKeys.letters },
++          onSlide: isLetter ? { step in moveCaret(step) } : nil
+         ),
+-        topRight: subLabel?["topRight"] as? String,
++        topLeft: subLabel?["topLeft"],
++        topLeftCenter: UnitPoint(x: plimeSymbolX(key, latin: latin), y: 0.2),
+         bubbleLabel: label,
+         swipeUpLabel: swipeUp?["label"] as? String,
+         longPressItems: longPressCells.map { $0.bubbleItem },
+@@ -136,36 +167,27 @@ struct SpaceView: View {
+   let forward: Bool
+ 
+   var body: some View {
+-    Text(label)
+-      .font(.system(size: height * 0.4))
++    Color.clear
+       .keyProperties(
+         x: x, y: y, width: width, height: height,
+         background: getNormalBackground(colorScheme),
+-        pressedBackground: getFunctionBackground(colorScheme),
++        pressedBackground: getPressedNormalBackground(colorScheme),
+         foreground: getNormalForeground(colorScheme),
+         shadow: getShadow(colorScheme),
+         action: GestureAction(
+           onTap: {
+             vm.resetLayerIfNotLocked()
+             if forward {
+-              client.resetInput()
+-              client.forwardKey(" ", "")
++              plimeCommit(" ")
+             } else {
+               client.keyPressed(" ", "")
+             }
+           },
+-          onSlide: { step in
+-            if step > 0 {
+-              for _ in 0..<step {
+-                client.keyPressed("", "ArrowRight")
+-              }
+-            } else {
+-              for _ in 0..<(-step) {
+-                client.keyPressed("", "ArrowLeft")
+-              }
+-            }
+-          }
+-        )
++          canSlide: { caretSlideKeys.space },
++          onSlide: { step in moveCaret(step) }
++        ),
++        topLeft: label,
++        topLeftCenter: UnitPoint(x: 0.17, y: 0.2), topLeftSize: 8
+       )
+   }
+ }
+@@ -179,6 +201,8 @@ struct BackspaceView: View {
+   var hMargin: CGFloat? = nil
+   var vMargin: CGFloat? = nil
+   var radius: CGFloat? = nil
++  var fontSize: CGFloat = 18
++  var centerY: CGFloat = 0.5
+ 
+   @State private var deleteTimer: Timer? = nil
+   @State private var deleteSession: UUID? = nil
+@@ -205,16 +229,15 @@ struct BackspaceView: View {
+ 
+   var body: some View {
+     Image(systemName: "delete.left")
+-      .resizable()
+-      .aspectRatio(contentMode: .fit)
+-      .frame(height: height * 0.4)
++      .font(.system(size: fontSize * plimeScale(height)))
++      .position(x: width / 2, y: height * centerY)
+       .keyProperties(
+         x: x, y: y, width: width, height: height,
+         hMargin: hMargin ?? columnGap,
+         vMargin: vMargin ?? rowGap,
+         radius: radius ?? keyCornerRadius,
+         background: getFunctionBackground(colorScheme),
+-        pressedBackground: getNormalBackground(colorScheme),
++        pressedBackground: getPressedFunctionBackground(colorScheme),
+         foreground: getNormalForeground(colorScheme),
+         shadow: getShadow(colorScheme),
+         action: GestureAction(
+@@ -234,11 +257,7 @@ struct BackspaceView: View {
+           onRelease: {
+             stopDelete()
+           }
+-        ),
+-        pressedView: Image(systemName: "delete.left.fill")
+-          .resizable()
+-          .aspectRatio(contentMode: .fit)
+-          .frame(height: height * 0.4)
++        )
+       )
+       .onDisappear {
+         stopDelete()
+@@ -254,22 +273,28 @@ struct GlobeView: View {
+   let y: CGFloat
+   let width: CGFloat
+   let height: CGFloat
++  let latin: Bool
+ 
+   var body: some View {
+-    Image(systemName: "globe")
+-      .resizable()
+-      .aspectRatio(contentMode: .fit)
+-      .frame(height: height * 0.45)
++    PlimeLanguageLabel(latin: latin, width: width, height: height)
+       .keyProperties(
+         x: x, y: y, width: width, height: height,
+-        background: getNormalBackground(colorScheme),
+-        pressedBackground: getFunctionBackground(colorScheme),
++        background: getFunctionBackground(colorScheme),
++        pressedBackground: getPressedFunctionBackground(colorScheme),
+         foreground: getNormalForeground(colorScheme),
+         shadow: getShadow(colorScheme),
+         action: GestureAction(
+           onTap: {
+             vm.resetLayerIfNotLocked()
+-            client.globe()
++            if let latinMode = plimeLatinMode(vm.actions) {
++              if vm.hasPreedit {  // the letters typed go into the text: Enter commits those before the caret
++                client.keyPressed("", "End")
++                client.keyPressed("\r", "Enter")
++              }
++              activateStatusAreaAction(vm.inputContext, latinMode)
++            } else {
++              client.globe()
++            }
+           },
+           onLongPress: { _ in
+             let items = vm.inputMethods.map { inputMethod in
+@@ -305,28 +330,17 @@ struct EnterView: View {
+ 
+   var body: some View {
+     let returnLabel = NSLocalizedString("return", comment: "")
+-    let hasReturnLongPress = !cr && label != returnLabel
++    let hasReturnLongPress = !cr && highlight
+     let returnFontSize = labelFontSize(returnLabel)
+-    VStack {
+-      if cr {
+-        Image(systemName: "return")
+-          .resizable()
+-          .aspectRatio(contentMode: .fit)
+-          .frame(height: height * 0.4)
+-      } else {
+-        Text(label).font(.system(size: labelFontSize(label)))
+-      }
+-    }
+-    .keyProperties(
++    let theme = PlimeTheme.of(colorScheme)
++    Text(label).font(.system(size: labelFontSize(label)))
++      .position(x: width / 2, y: height * 0.47)
++      .keyProperties(
+       x: x, y: y, width: width, height: height,
+-      background: !cr && !disable && highlight
+-        ? highlightBackground : getFunctionBackground(colorScheme),
+-      pressedBackground: !cr && disable
+-        ? getFunctionBackground(colorScheme) : getNormalBackground(colorScheme),
+-      foreground: !cr && disable
+-        ? disabledForeground
+-        : (!cr && highlight ? highlightForeground : getNormalForeground(colorScheme)),
+-      shadow: getShadow(colorScheme),
++      background: highlight ? theme.action : theme.functionKey,
++      pressedBackground: highlight ? theme.pressedAction : theme.pressedFunctionKey,
++      foreground: highlight ? highlightForeground : getNormalForeground(colorScheme),
++      shadow: highlight ? PlimeTheme.actionEdge : theme.edge,
+       action: GestureAction(
+         onTap: {
+           // When !cr && disable, still allow key press, because text empty detection is not reliable.
+@@ -343,7 +357,8 @@ struct EnterView: View {
+           }
+           : nil
+       ),
+-      pressedForeground: !cr && !disable && highlight ? getNormalForeground(colorScheme) : nil,
++      pressedForeground: getNormalForeground(colorScheme),
++      pressedShadow: highlight ? theme.pressedActionEdge : nil,
+       longPressItems: hasReturnLongPress
+         ? [BubbleItem.text(returnLabel)]
+         : [],
+@@ -353,7 +368,7 @@ struct EnterView: View {
+   }
+ 
+   private func labelFontSize(_ text: String) -> CGFloat {
+-    adjustFontSize(text, height * 0.32, (width - columnGap) * 0.95)
++    adjustFontSize(text, 15 * plimeScale(height), (width - columnGap) * 0.95)
+   }
+ }
+ 
+@@ -378,13 +393,11 @@ struct ShiftView: View {
+     Image(
+       systemName: state == .normal ? "shift" : state == .shift ? "shift.fill" : "capslock.fill"
+     )
+-    .resizable()
+-    .aspectRatio(contentMode: .fit)
+-    .frame(height: height * 0.4)
++    .font(.system(size: 18 * plimeScale(height)))
+     .keyProperties(
+       x: x, y: y, width: width, height: height,
+       background: getFunctionBackground(colorScheme),
+-      pressedBackground: getNormalBackground(colorScheme),
++      pressedBackground: getPressedFunctionBackground(colorScheme),
+       foreground: getNormalForeground(colorScheme),
+       shadow: getShadow(colorScheme),
+       action: GestureAction(
+@@ -420,7 +433,7 @@ struct SymbolKeyView: View {
+       .keyProperties(
+         x: x, y: y, width: width, height: height,
+         background: getFunctionBackground(colorScheme),
+-        pressedBackground: getNormalBackground(colorScheme),
++        pressedBackground: getPressedFunctionBackground(colorScheme),
+         foreground: getNormalForeground(colorScheme),
+         shadow: getShadow(colorScheme),
+         action: GestureAction(
+@@ -436,7 +449,7 @@ struct SymbolKeyView: View {
+             }
+           }
+         ),
+-        topRight: numpadLabel,
++        topLeft: numpadLabel,
+         swipeUpItem: numpadItem,
+         longPressItems: [numpadItem],
+         bubbleBackground: getNormalBackground(colorScheme)
+diff --git a/uipanel/KeyModifier.swift b/uipanel/KeyModifier.swift
+index c7c910a..16cf285 100644
+--- a/uipanel/KeyModifier.swift
++++ b/uipanel/KeyModifier.swift
+@@ -8,6 +8,7 @@ struct GestureAction {
+   var onDoubleTap: (() -> Void)? = nil
+   var onLongPress: ((Int) -> Void)? = nil
+   var onSwipe: ((SwipeDirection) -> Void)? = nil
++  var canSlide: @MainActor () -> Bool = { true }
+   var onSlideStart: (() -> Void)? = nil
+   var onSlide: ((Int) -> Void)? = nil
+   var onRelease: (() -> Void)? = nil
+@@ -35,6 +36,7 @@ private func clearBubble() {
+ 
+ struct KeyModifier: ViewModifier {
+   @Environment(\.colorScheme) var colorScheme
++  @Environment(\.accessibilityReduceMotion) var reduceMotion
+ 
+   let threshold: CGFloat = 30
+   let stepSize: CGFloat = 15
+@@ -70,7 +72,10 @@ struct KeyModifier: ViewModifier {
+   let action: GestureAction
+   let disable: Bool
+   let pressedView: (any View)?
+-  let topRight: String?
++  let topLeft: String?
++  let topLeftCenter: UnitPoint
++  let topLeftSize: CGFloat
++  let pressedShadow: Color?
+   let bubbleLabel: String?
+   let swipeUpLabel: String?
+   let swipeUpItem: BubbleItem?
+@@ -176,7 +181,7 @@ struct KeyModifier: ViewModifier {
+         didMoveFarEnough = true
+         cancelOrderedKeyPress()
+       }
+-      if didMoveFarEnough {
++      if didMoveFarEnough && !slideActivated {
+         if getSwipeDirection(dx, dy) == .up {
+           vm.setBubble(
+             bubbleX, bubbleY, bubbleWidth, bubbleHeight, bubbleBackground ?? background,
+@@ -188,10 +193,14 @@ struct KeyModifier: ViewModifier {
+       }
+     }
+     // Process slide and long press + move.
+-    if let onSlide = action.onSlide {
++    // Once a slide has begun, it lasts until the finger is lifted: no swipe up and no long press in it.
++    if let onSlide = action.onSlide, slideActivated || action.canSlide(),
++      !didTriggerLongPress || longPressItems.isEmpty
++    {
+       if !slideActivated {
+-        if abs(dx) >= threshold, let start = startLocation {
++        if abs(dx) >= threshold, abs(dx) > abs(dy), let start = startLocation {
+           slideActivated = true
++          clearBubble()
+           lastLocation = start.x + (dx > 0 ? threshold : -threshold)
+           // Sliding takes over immediately, even before the first nonzero step.
+           action.onSlideStart?()
+@@ -287,21 +296,25 @@ struct KeyModifier: ViewModifier {
+       } else {
+         content
+       }
+-    }.frame(width: width - hMargin, height: height - vMargin)
+-      .background(isPressed ? pressedBackground : background)
+-      .cornerRadius(radius)
++    }.frame(width: width, height: height)
+       .foregroundColor(isPressed ? pressedForeground : foreground)
+-      .overlay(
+-        ShadowView(width: width - hMargin, height: 1, radius: radius, color: shadow)
+-          .offset(y: (height - vMargin - radius + 1) / 2)
+-      )
+-      .condition(topRight != nil) {
++      .condition(topLeft != nil) {
+         $0.overlay(
+-          // padding right so that / doesn't overflow
+-          Text(topRight ?? "").font(.system(size: height * 0.25)).padding(.trailing, 1),
+-          alignment: .topTrailing
++          Text(topLeft ?? "").font(.system(size: topLeftSize * plimeScale(height)))
++            .foregroundColor(PlimeTheme.of(colorScheme).symbol)
++            .lineLimit(1).fixedSize()
++            .position(x: width * topLeftCenter.x, y: height * topLeftCenter.y - 0.6)
+         )
+       }
++      .background(
++        PlimeKeyShape(
++          fill: isPressed ? pressedBackground : background,
++          edge: isPressed ? pressedShadow ?? PlimeTheme.of(colorScheme).pressedEdge : shadow,
++          radius: radius
++        ).padding(.horizontal, hMargin / 2).padding(.vertical, vMargin / 2)
++      )
++      .scaleEffect(isPressed && !reduceMotion ? 0.87 : 1)
++      .animation(.easeOut(duration: isPressed ? 0.06 : 0.08), value: isPressed)
+       .frame(width: width, height: height)
+       .gesture(
+         DragGesture(minimumDistance: 0)
+@@ -337,7 +350,9 @@ extension View {
+     width: CGFloat, height: CGFloat, hMargin: CGFloat = columnGap, vMargin: CGFloat = rowGap,
+     radius: CGFloat = keyCornerRadius, background: Color, pressedBackground: Color,
+     foreground: Color, shadow: Color, action: GestureAction, pressedForeground: Color? = nil,
+-    pressedView: (any View)? = nil, topRight: String? = nil, bubbleLabel: String? = nil,
++    pressedView: (any View)? = nil, topLeft: String? = nil,
++    topLeftCenter: UnitPoint = UnitPoint(x: 0.25, y: 0.2), topLeftSize: CGFloat = 9,
++    pressedShadow: Color? = nil, bubbleLabel: String? = nil,
+     swipeUpLabel: String? = nil, swipeUpItem: BubbleItem? = nil,
+     longPressItems: [BubbleItem]? = nil, longPressIndex: Int? = nil,
+     bubbleBackground: Color? = nil, bubbleFontSize: CGFloat? = nil, disable: Bool = false
+@@ -350,7 +365,8 @@ extension View {
+         bubbleFontSize: bubbleFontSize, pressedBackground: pressedBackground,
+         foreground: foreground, pressedForeground: pressedForeground ?? foreground,
+         shadow: shadow, action: action, disable: disable, pressedView: pressedView,
+-        topRight: topRight,
++        topLeft: topLeft, topLeftCenter: topLeftCenter, topLeftSize: topLeftSize,
++        pressedShadow: pressedShadow,
+         bubbleLabel: bubbleLabel, swipeUpLabel: swipeUpLabel,
+         swipeUpItem: swipeUpItem,
+         longPressItems: longPressItems ?? [],
+@@ -368,7 +384,12 @@ func executeActions(_ actions: [[String: String]]) {
+       case "key":
+         let key = action["key"] ?? ""
+         let code = action["code"] ?? ""
++        if key.count == 1, !key.first!.isLetter {
++          plimeFinishComposition()
++        }
+         client.keyPressed(key, code)
++      case "symbol":  // straight into the text, past the input method
++        plimeCommit(action["symbol"] ?? "")
+       default:
+         FCITX_ERROR("Unknown action type: \(type)")
+       }
+diff --git a/uipanel/Keyboard.swift b/uipanel/Keyboard.swift
+index 92b141a..aae78fb 100644
+--- a/uipanel/Keyboard.swift
++++ b/uipanel/Keyboard.swift
+@@ -33,6 +33,7 @@ struct KeyboardView: View {
+   let layer: String
+   let lock: Bool
+   let spaceLabel: String
++  let latin: Bool
+   let enterLabel: String
+   let textIsEmpty: Bool
+   let enterHighlight: Bool
+@@ -118,7 +119,7 @@ struct KeyboardView: View {
+               KeyView(
+                 x: x, y: y, width: keyWidth, height: height,
+                 label: label, key: k, code: "", forward: false, subLabel: subLabel,
+-                swipeUp: swipeUp, longPress: longPress)
++                swipeUp: swipeUp, longPress: longPress, latin: latin)
+             }
+           case "space":
+             SpaceView(
+@@ -126,7 +127,7 @@ struct KeyboardView: View {
+           case "backspace":
+             BackspaceView(x: x, y: y, width: keyWidth, height: height)
+           case "globe":
+-            GlobeView(x: x, y: y, width: keyWidth, height: height)
++            GlobeView(x: x, y: y, width: keyWidth, height: height, latin: latin)
+           case "enter":
+             EnterView(
+               x: x, y: y, width: keyWidth, height: height,
+@@ -136,6 +137,10 @@ struct KeyboardView: View {
+             ShiftView(
+               x: x, y: y, width: keyWidth, height: height,
+               state: layer == "shift" ? (lock ? .capslock : .shift) : .normal)
++          case "numpad":
++            PlimeTextKeyView(x: x, y: y, width: keyWidth, height: height, label: "123") {
++              vm.setDisplayMode(.numpad)
++            }
+           case "symbol":
+             SymbolKeyView(x: x, y: y, width: keyWidth, height: height)
+           default:
+diff --git a/uipanel/ReturnBar.swift b/uipanel/ReturnBar.swift
+index 77f264b..2b68d5b 100644
+--- a/uipanel/ReturnBar.swift
++++ b/uipanel/ReturnBar.swift
+@@ -23,13 +23,13 @@ struct ReturnBarView<TrailingContent: View>: View {
+   }
+ 
+   var body: some View {
+-    let barHeight = getBarHeight(totalHeight)
++    let barHeight = getToolbarHeight(totalHeight)
+     HStack(spacing: 0) {
+       Button {
+         vm.popDisplayMode()
+       } label: {
+         Image(systemName: "arrow.backward")
+-          .foregroundColor(getNormalForeground(colorScheme))
++          .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
+           .frame(width: barHeight, height: barHeight)
+       }
+       if let isLocked {
+@@ -37,14 +37,14 @@ struct ReturnBarView<TrailingContent: View>: View {
+           isLocked.wrappedValue.toggle()
+         } label: {
+           Image(systemName: isLocked.wrappedValue ? "lock" : "lock.open")
+-            .foregroundColor(getNormalForeground(colorScheme))
++            .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
+             .frame(width: barHeight, height: barHeight)
+         }
+       }
+       if let title {
+         Text(title)
+           .font(.headline)
+-          .foregroundColor(getNormalForeground(colorScheme))
++          .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
+           .lineLimit(1)
+       }
+       Spacer()
+@@ -55,6 +55,7 @@ struct ReturnBarView<TrailingContent: View>: View {
+       }
+       trailingContent
+     }.frame(width: width, height: barHeight)
++      .padding(.top, getStripHeight(totalHeight))
+   }
+ }
+ 
+diff --git a/uipanel/StatusArea.swift b/uipanel/StatusArea.swift
+index 578384b..00d5ee4 100644
+--- a/uipanel/StatusArea.swift
++++ b/uipanel/StatusArea.swift
+@@ -32,7 +32,9 @@ private func getActionView(_ icon: String, _ desc: String) -> some View {
+     symbol = "lightbulb"
+     width = 18
+   default:
+-    if !desc.isEmpty {
++    if let state = plimeSwitch(icon, desc)?.state {
++      text = state
++    } else if !desc.isEmpty {
+       text = String(desc.prefix(1))
+     }
+   }
+@@ -46,6 +48,7 @@ private func getActionView(_ icon: String, _ desc: String) -> some View {
+ }
+ 
+ struct StatusAreaView: View {
++  @Environment(\.colorScheme) var colorScheme
+   @Environment(\.totalHeight) var totalHeight
+   let width: CGFloat
+   let inputContext: String
+@@ -67,11 +70,15 @@ struct StatusAreaView: View {
+               } label: {
+                 VStack {
+                   ZStack {
+-                    Circle().fill(action.checked ? Color.accentColor : Color.gray).frame(
++                    Circle().fill(
++                      action.checked ? PlimeTheme.of(colorScheme).accent : Color.gray
++                    ).frame(
+                       width: circleDiameter, height: circleDiameter)
+                     getActionView(action.icon, action.desc).foregroundColor(.white)
+                   }
+-                  Text(action.desc).foregroundColor(.primary)
++                  Text(plimeSwitch(action.icon, action.desc)?.title ?? action.desc)
++                    .font(.system(size: 15)).foregroundColor(.primary)
++                    .lineLimit(1).minimumScaleFactor(0.7)
+                 }
+               }
+             } else {
+@@ -91,11 +98,11 @@ struct StatusAreaView: View {
+                 VStack {
+                   ZStack {
+                     Circle().fill(Color.gray).frame(width: circleDiameter, height: circleDiameter)
+-                    Image(systemName: "chevron.left.chevron.right").resizable().scaledToFit().frame(
++                    Image(systemName: "list.bullet").resizable().scaledToFit().frame(
+                       width: 24
+                     ).foregroundColor(.white)
+                   }
+-                  Text(action.desc).foregroundColor(.primary)
++                  Text(action.desc).font(.system(size: 15)).foregroundColor(.primary)
+                     .lineLimit(1)  // Keep buttons same height.
+                 }
+               }
+@@ -111,7 +118,7 @@ struct StatusAreaView: View {
+                 Image(systemName: "info").resizable().scaledToFit().frame(width: 14)
+                   .foregroundColor(.white)
+               }
+-              Text("Info").foregroundColor(.primary)
++              Text("Info").font(.system(size: 15)).foregroundColor(.primary)
+             }
+           }.accessibilityIdentifier("Document info")
+           Button(role: .destructive) {
+@@ -124,10 +131,10 @@ struct StatusAreaView: View {
+                 Image(systemName: "power").resizable().scaledToFit().frame(width: 24)
+                   .foregroundColor(.white)
+               }
+-              Text("Terminate").foregroundColor(.primary)
++              Text("Terminate").font(.system(size: 15)).foregroundColor(.primary)
+             }
+           }.accessibilityIdentifier("Terminate extension")
+-        }
++        }.padding(.vertical, 8)
+       }.frame(height: getKeyboardHeight(totalHeight))
+     }
+   }
+diff --git a/uipanel/Toolbar.swift b/uipanel/Toolbar.swift
+index 0fab3f4..3fad21d 100644
+--- a/uipanel/Toolbar.swift
++++ b/uipanel/Toolbar.swift
+@@ -1,5 +1,7 @@
+ import SwiftUI
+ 
++let toolbarIconSize: CGFloat = 12
++
+ struct UndoButton: View {
+   @Environment(\.colorScheme) var colorScheme
+   @Environment(\.totalHeight) var totalHeight
+@@ -11,9 +13,9 @@ struct UndoButton: View {
+     } label: {
+       Image(systemName: "arrow.uturn.backward")
+         .foregroundColor(
+-          viewModel.canUndo ? getNormalForeground(colorScheme) : disabledForeground
++          viewModel.canUndo ? PlimeTheme.of(colorScheme).toolbarIcon : disabledForeground
+         )
+-        .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++        .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+     }.disabled(!viewModel.canUndo)
+   }
+ }
+@@ -29,9 +31,9 @@ struct RedoButton: View {
+     } label: {
+       Image(systemName: "arrow.uturn.forward")
+         .foregroundColor(
+-          viewModel.canRedo ? getNormalForeground(colorScheme) : disabledForeground
++          viewModel.canRedo ? PlimeTheme.of(colorScheme).toolbarIcon : disabledForeground
+         )
+-        .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++        .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+     }.disabled(!viewModel.canRedo)
+   }
+ }
+@@ -45,8 +47,8 @@ struct EditorButton: View {
+       vm.setDisplayMode(.edit)
+     } label: {
+       Image(systemName: "character.cursor.ibeam")
+-        .foregroundColor(getNormalForeground(colorScheme))
+-        .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++        .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
++        .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+     }
+   }
+ }
+@@ -60,8 +62,8 @@ struct ClipboardButton: View {
+       vm.setDisplayMode(.clipboard)
+     } label: {
+       Image(systemName: "doc.on.clipboard")
+-        .foregroundColor(getNormalForeground(colorScheme))
+-        .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++        .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
++        .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+     }
+   }
+ }
+@@ -75,8 +77,8 @@ struct StatusAreaButton: View {
+       vm.setDisplayMode(.statusArea)
+     } label: {
+       Image(systemName: "ellipsis")
+-        .foregroundColor(getNormalForeground(colorScheme))
+-        .frame(width: getBarHeight(totalHeight), height: getBarHeight(totalHeight))
++        .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
++        .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
+     }
+   }
+ }
+@@ -86,14 +88,14 @@ struct DismissKeyboardButton: View {
+   @Environment(\.totalHeight) var totalHeight
+ 
+   var body: some View {
+-    let barHeight = getBarHeight(totalHeight)
+     Button {
+       client.dismissKeyboard()
+     } label: {
+-      Image(systemName: "chevron.down").resizable()
+-        .foregroundColor(getNormalForeground(colorScheme))
+-        .aspectRatio(contentMode: .fit).frame(width: barHeight * expandIconRatio)
+-        .frame(width: barHeight * expandButtonRatio, height: barHeight)
++      Image(systemName: "chevron.down")
++        .font(.system(size: toolbarIconSize))
++        .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
++        .frame(width: getToolbarHeight(totalHeight), height: getToolbarHeight(totalHeight))
++        .contentShape(Rectangle())
+     }
+   }
+ }
+@@ -128,16 +130,16 @@ struct ToolbarView: View {
+           vm.popDisplayMode()
+         } label: {
+           Image(systemName: "arrow.backward")
+-            .foregroundColor(getNormalForeground(colorScheme))
+-            .frame(width: width / 7, height: getBarHeight(totalHeight))
++            .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
++            .frame(width: width / 7, height: getToolbarHeight(totalHeight))
+         }
+       } else if viewModel.clipboardSuggestionText != nil {
+         Button {
+           viewModel.dismissClipboardSuggestion()
+         } label: {
+           Image(systemName: "xmark")
+-            .foregroundColor(getNormalForeground(colorScheme))
+-            .frame(width: width / 7, height: getBarHeight(totalHeight))
++            .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
++            .frame(width: width / 7, height: getToolbarHeight(totalHeight))
+         }
+         .accessibilityIdentifier("ShowToolbar")
+       } else {
+@@ -153,9 +155,9 @@ struct ToolbarView: View {
+               .lineLimit(1)
+               .truncationMode(.tail)
+           }
+-          .foregroundColor(getNormalForeground(colorScheme))
++          .foregroundColor(PlimeTheme.of(colorScheme).toolbarIcon)
+           .padding(.horizontal, 8)
+-          .frame(width: width * 5 / 7, height: getBarHeight(totalHeight))
++          .frame(width: width * 5 / 7, height: getToolbarHeight(totalHeight))
+         }
+         .accessibilityIdentifier("ClipboardSuggestion")
+         .disabled(viewModel.showMenu)
+@@ -164,6 +166,8 @@ struct ToolbarView: View {
+         ToolbarButtons(width: width)
+       }
+     }.frame(width: width)
++      .font(.system(size: toolbarIconSize))
++      .padding(.top, getStripHeight(totalHeight))
+       .onAppear { viewModel.refreshClipboardSuggestion() }
+   }
+ }
+diff --git a/uipanel/VirtualKeyboard.swift b/uipanel/VirtualKeyboard.swift
+index a255d76..3f4861c 100644
+--- a/uipanel/VirtualKeyboard.swift
++++ b/uipanel/VirtualKeyboard.swift
+@@ -78,7 +78,10 @@ public class ViewModel: ObservableObject {
+   @Published var documentInfo: DocumentInfo? = nil
+   @Published var inputMethods = [InputMethod]()
+   @Published var spaceLabel = ""
+-  @Published var enterLabel = ""
++  @Published var latin = false
++  private var schemaName: String?
++  @Published private var enterLabels = PlimeEnterLabels.confirm
++  var enterLabel: String { latin ? enterLabels.latin : enterLabels.chinese }
+   @Published var enterHighlight = false
+   @Published var textIsEmpty = false
+   @Published var canUndo = false
+@@ -115,6 +118,18 @@ public class ViewModel: ObservableObject {
+   @Published var bubbleHighlight = 0
+   @Published var bubbleFontSize: CGFloat? = nil
+ 
++  /// The keyboard's height on the page shown
++  var height: CGFloat { mode == .symbol ? getSymbolsHeight(totalHeight) : totalHeight }
++
++  /// How much of it, from the bottom, has the theme's background
++  var backgroundHeight: CGFloat {
++    switch mode {
++    case .symbol, .syncPending, .syncRunning, .syncDone: return height
++    case .candidates where expanded: return height - getStripHeight(totalHeight)
++    default: return getKeyboardHeight(totalHeight)
++    }
++  }
++
+   var hasPreedit: Bool { !preedit.isEmpty || hasClientPreedit }
+ 
+   public func setDisplayMode(_ mode: DisplayMode, resetReturnMode: Bool = false) {
+@@ -130,7 +145,7 @@ public class ViewModel: ObservableObject {
+     }
+     self.mode = mode
+     if shouldResetInput {
+-      client.resetInput()
++      plimeFinishComposition()
+     }
+   }
+ 
+@@ -189,13 +204,18 @@ public class ViewModel: ObservableObject {
+   }
+ 
+   private func expandedCandidateListWidth() -> CGFloat {
+-    let expandedListWidth = totalWidth * 4 / 5
++    let expandedListWidth = KeyboardUI.expandedCandidateListWidth(totalWidth)
+     return tabActions.isEmpty ? expandedListWidth : expandedListWidth * 5 / 6
+   }
+ 
+   func setStatusArea(_ inputContext: String, _ actions: [StatusAreaAction]) {
+     self.inputContext = inputContext
+     self.actions = actions
++    latin = plimeIsLatin(actions)
++    if let schema = plimeSchemaName(actions, last: schemaName) {
++      schemaName = schema
++      spaceLabel = schema
++    }
+   }
+ 
+   func showDocumentInfo() {
+@@ -336,17 +356,15 @@ public class ViewModel: ObservableObject {
+     enterHighlight = true
+     switch type {
+     case .done:
+-      enterLabel = NSLocalizedString("done", comment: "")
+-    case .go:
+-      enterLabel = NSLocalizedString("go", comment: "")
+-    case .next:
+-      enterLabel = NSLocalizedString("next", comment: "")
++      enterLabels = PlimeEnterLabels.done
++    case .go, .next:
++      enterLabels = PlimeEnterLabels.go
+     case .search:
+-      enterLabel = NSLocalizedString("search", comment: "")
++      enterLabels = PlimeEnterLabels.search
+     case .send:
+-      enterLabel = NSLocalizedString("send", comment: "")
++      enterLabels = PlimeEnterLabels.send
+     default:
+-      enterLabel = NSLocalizedString("return", comment: "")
++      enterLabels = PlimeEnterLabels.confirm
+       enterHighlight = false
+     }
+   }
+@@ -455,7 +473,7 @@ public class ViewModel: ObservableObject {
+     bubbleHeight = height
+     // This only guarantees same color with key when system background is pure
+     // white/dark or key is opaque. In Spotlight, color discrepancy is expected.
+-    bubbleBackground = background.blend(with: getBackground(colorScheme))
++    bubbleBackground = PlimeTheme.of(colorScheme).accent
+     bubbleShadow = shadow
+     bubbleLabel = label
+     bubbleItems = items
+@@ -478,6 +496,7 @@ public class ViewModel: ObservableObject {
+ }
+ 
+ public struct VirtualKeyboardView: View {
++  @Environment(\.colorScheme) var colorScheme
+   @ObservedObject var viewModel = vm
+ 
+   public init() {}
+@@ -506,9 +525,6 @@ public struct VirtualKeyboardView: View {
+                 tabActions: viewModel.tabActions,
+                 batch: viewModel.batch, scrollEnd: viewModel.scrollEnd,
+                 hasPrev: viewModel.hasPrev, hasNext: viewModel.hasNext,
+-                enterLabel: viewModel.enterLabel,
+-                enterHighlight: viewModel.enterHighlight,
+-                hasPreedit: viewModel.hasPreedit,
+                 expanded: $viewModel.expanded,
+                 pendingScroll: $viewModel.pendingScroll)
+             }
+@@ -522,13 +538,14 @@ public struct VirtualKeyboardView: View {
+             } else if viewModel.mode == .clipboard {
+               ClipboardView(width: width)
+             } else if viewModel.mode == .symbol {
+-              SymbolView(width: width)
++              PlimeSymbolsView(width: width)
+             } else if viewModel.mode == .numpad {
+-              NumpadView(width: width)
++              PlimeNumpadView(width: width)
+             }
+             KeyboardView(
+               width: width, layer: viewModel.layer, lock: viewModel.lock,
+               spaceLabel: viewModel.spaceLabel,
++              latin: viewModel.latin,
+               enterLabel: viewModel.enterLabel,
+               textIsEmpty: viewModel.textIsEmpty,
+               enterHighlight: viewModel.enterHighlight,
+@@ -567,7 +584,14 @@ public struct VirtualKeyboardView: View {
+         // Floating has variable width before stable.
+         updateSize(newWidth)
+       }
+-    }.frame(height: viewModel.totalHeight)
++    }.frame(height: viewModel.height)
++      .background(alignment: .bottom) {
++        // Above the keys, and in light mode everywhere, the system's own backdrop shows.
++        if colorScheme == .dark {
++          darkBackground.frame(height: viewModel.backgroundHeight)
++            .ignoresSafeArea(edges: .horizontal)
++        }
++      }
+       .overlay {
+         if viewModel.showOpenURLFullAccessDialog {
+           FullAccessDialogView(
+diff --git a/uipanel/WrapLayout.swift b/uipanel/WrapLayout.swift
+index 5b13800..66c9883 100644
+--- a/uipanel/WrapLayout.swift
++++ b/uipanel/WrapLayout.swift
+@@ -14,7 +14,7 @@ func calculateLayout(_ candidates: [String], _ width: CGFloat, maxColumns: Int)
+ 
+   for candidate in candidates {
+     let itemWidth = max(
+-      getTextWidth(candidate, candidateFontSize) + 2 * candidateHorizontalPadding, minWidth)
++      getTextWidth(candidate, expandedCandidateFontSize) + 2 * candidateHorizontalPadding, minWidth)
+     if currentRowWidth + itemWidth <= width {
+       currentRowWidth += itemWidth
+       currentRowCount += 1
+diff --git a/uipanel/height.swift b/uipanel/height.swift
+index 911ccf2..4f08669 100644
+--- a/uipanel/height.swift
++++ b/uipanel/height.swift
+@@ -44,8 +44,7 @@ func getDefaultTotalHeight() -> CGFloat {
+   case .portrait:
+     let height = UIScreen.main.bounds.height
+     if height < 1000 {
+-      // The 414 × 896 phones share the larger keyboard with Plus and Pro Max models.
+-      return UIScreen.main.bounds.width >= 414 ? 270 : 260
++      return 278  // 仿搜狗's 22 for the pinyin, 41 for the bar and 215 for the keys
+     } else if height < 1150 {
+       return 260
+     } else if height < 1200 {
+@@ -58,7 +57,7 @@ func getDefaultTotalHeight() -> CGFloat {
+   case .landscape:
+     let height = UIScreen.main.bounds.width
+     if height < 1000 {
+-      return 198
++      return 204  // 仿搜狗's 14, 30 and 160
+     } else if height < 1150 {
+       // The 10.5-inch Air uses the compact landscape keyboard.
+       return UIScreen.main.bounds.height >= 834 ? 342 : 348
+@@ -90,10 +89,29 @@ func getKeyLabelFontSize(_ rowHeight: CGFloat) -> CGFloat {
+   return min(rowHeight * 0.7, maximumFontSize)
+ }
+ 
++/// The share of the keyboard's height that 仿搜狗 gives the line of pinyin and the bar, upright or on its side.
++private func getShares(_ totalHeight: CGFloat) -> (strip: CGFloat, bar: CGFloat) {
++  totalHeight < 230 ? (14 / 204, 30 / 204) : (22 / 278, 41 / 278)
++}
++
+ func getKeyboardHeight(_ totalHeight: CGFloat) -> CGFloat {
+-  return totalHeight * 0.8
++  totalHeight - getBarHeight(totalHeight)
+ }
+ 
++/// Everything above the keys: the line of pinyin and the bar
+ func getBarHeight(_ totalHeight: CGFloat) -> CGFloat {
+-  return totalHeight * 0.2
++  getStripHeight(totalHeight) + getToolbarHeight(totalHeight)
++}
++
++func getStripHeight(_ totalHeight: CGFloat) -> CGFloat {
++  totalHeight * getShares(totalHeight).strip
++}
++
++func getToolbarHeight(_ totalHeight: CGFloat) -> CGFloat {
++  totalHeight * getShares(totalHeight).bar
++}
++
++/// The symbols page, which has no bar: 255 where the other pages have 278
++func getSymbolsHeight(_ totalHeight: CGFloat) -> CGFloat {
++  totalHeight < 230 ? totalHeight : totalHeight * 255 / 278
+ }
+diff --git a/uipanel/ui.swift b/uipanel/ui.swift
+index 3fe2f3e..5928bc8 100644
+--- a/uipanel/ui.swift
++++ b/uipanel/ui.swift
+@@ -1,38 +1,29 @@
+ import SwiftUI
+ 
+-let keyCornerRadius: CGFloat = 5
+-let rowGap: CGFloat = 8
+-let columnGap: CGFloat = 5
++let keyCornerRadius: CGFloat = 7
++let rowGap: CGFloat = 2
++let columnGap: CGFloat = 2
+ 
+-let preeditFontSize: CGFloat = 14
+-let candidateFontSize: CGFloat = 20
+-let candidateHorizontalPadding: CGFloat = 10
+-let candidateVerticalPadding: CGFloat = 4
+-let candidateGap: CGFloat = 4
++let preeditFontSize: CGFloat = 12
++let candidateFontSize: CGFloat = 18
++let expandedCandidateFontSize: CGFloat = 16
++let candidateHorizontalPadding: CGFloat = 8
++let candidateVerticalPadding: CGFloat = 8
++let candidateGap: CGFloat = 6
+ 
+ let transparent = Color.black.opacity(0.001)
+ 
+-let lightBackground = Color(
+-  .sRGB, red: 210 / 255.0, green: 212 / 255.0, blue: 218 / 255.0, opacity: 1)
+-let lightNormalBackground = Color.white
+-let lightFunctionBackground = Color(
+-  .sRGB, red: 171 / 255.0, green: 177 / 255.0, blue: 186 / 255.0, opacity: 1)
+-let lightShadow = Color.gray
+-let lightHighlightBackground = Color(
+-  .sRGB, red: 247 / 255.0, green: 248 / 255.0, blue: 250 / 255.0, opacity: 1)
++let lightBackground = PlimeTheme.light.background
++let lightNormalBackground = PlimeTheme.light.key
++let lightFunctionBackground = PlimeTheme.light.functionKey
++let lightShadow = PlimeTheme.light.edge
++let lightHighlightBackground = PlimeTheme.light.accent
+ 
+-let darkBackground = Color(
+-  .sRGB, red: 43 / 255.0, green: 43 / 255.0, blue: 43 / 255.0, opacity: 1)
+-// Get 107, 107, 107 when blending with darkBackground.
+-let darkNormalBackground = Color(
+-  .sRGB, red: 1.0, green: 1.0, blue: 1.0, opacity: 0.3)
+-// Get 70, 70, 70 when blending with darkBackground.
+-let darkFunctionBackground = Color(
+-  .sRGB, red: 133 / 255.0, green: 133 / 255.0, blue: 133 / 255.0, opacity: 0.3)
+-let darkShadow = Color(.sRGB, red: 16 / 255.0, green: 13 / 255.0, blue: 14 / 255.0, opacity: 0.3)
+-// Get 67, 67, 70 when blending with darkBackground.
+-let darkHighlightBackground = Color(
+-  .sRGB, red: 123 / 255.0, green: 123 / 255.0, blue: 133 / 255.0, opacity: 0.3)
++let darkBackground = PlimeTheme.dark.background
++let darkNormalBackground = PlimeTheme.dark.key
++let darkFunctionBackground = PlimeTheme.dark.functionKey
++let darkShadow = PlimeTheme.dark.edge
++let darkHighlightBackground = PlimeTheme.dark.accent
+ 
+ let disabledForeground = Color.gray
+ let highlightForeground = Color.white
+diff --git a/uipanel/uipanel.cpp b/uipanel/uipanel.cpp
+index 26a5561..f8eb761 100644
+--- a/uipanel/uipanel.cpp
++++ b/uipanel/uipanel.cpp
+@@ -230,8 +230,12 @@ KeyboardUI::StatusAreaAction convertAction(Action *action, InputContext *ic) {
+             children.append(convertAction(subAction, ic));
+         }
+     }
++    // Without an icon, the action's name, by which the keyboard knows Rime's
++    // switches.
++    auto icon = action->icon(ic);
+     return KeyboardUI::StatusAreaAction::init(
+-        action->id(), action->shortText(ic), action->icon(ic),
++        action->id(), action->shortText(ic),
++        icon.empty() ? action->name() : icon,
+         action->isChecked(ic), action->isSeparator(), children);
+ }
+ 

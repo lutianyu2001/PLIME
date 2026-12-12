@@ -1,0 +1,131 @@
+# The Windows installer's rime.dll for the Large model: librime with librime-lua built against LuaJIT, otherwise
+# made as librime's own Windows release is (its windows-build.yml: Clang, x64, the same plugins at the same
+# commits). The artifact librime-luajit-windows-x64 holds rime.dll and version-info.txt; windows/build.sh takes it.
+name: Windows LuaJIT librime
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - windows/librime/**
+      - .github/workflows/windows-librime-luajit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      LIBRIME_REF: 1.18.0
+      LIBRIME_LUA: 6da5d6cedb853380ed1b5b9b6979cb1a9c028353
+      LIBRIME_OCTAGRAM: 57d18b9f58e5284bd891d559f6bdd16cf60341e9
+      LIBRIME_PREDICT: 920bd41ebf6f9bf6855d14fbe80212e54e749791
+      LUAJIT: b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+      BOOST_ROOT: ${{ github.workspace }}\librime\deps\boost
+    defaults:
+      run:
+        working-directory: librime
+    steps:
+      - name: Check out PLIME
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plime
+          persist-credentials: false
+
+      - name: Check out librime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rime/librime
+          ref: ${{ env.LIBRIME_REF }}
+          path: librime
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Configure MSVC toolchain
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
+        with:
+          arch: x64
+
+      - name: Configure Ninja and Clang
+        run: |
+          pip install ninja
+          if (-not $env:llvmX64) { throw "Visual Studio bundled LLVM toolchain is not set" }
+          $cc = Join-Path $env:llvmX64 'clang.exe'
+          $cxx = Join-Path $env:llvmX64 'clang++.exe'
+          Set-Content -Path .\env.bat -Value "set RIME_ROOT=%CD%`r`nset CXX=$cxx`r`nset CC=$cc`r`nset CMAKE_GENERATOR=Ninja"
+          Get-Content .\env.bat
+          git submodule > submodule-status
+
+      - name: Install boost
+        run: .\install-boost.bat
+
+      - name: Cache dependencies
+        id: cache-deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            librime/bin
+            librime/include
+            librime/lib
+            librime/share
+          key: ${{ runner.os }}-clang-x64-${{ hashFiles('librime/submodule-status') }}
+
+      - name: Build dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: .\build.bat deps
+
+      - name: Build LuaJIT
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone -q https://github.com/LuaJIT/LuaJIT luajit
+          git -C luajit checkout -q $env:LUAJIT
+          Push-Location luajit\src
+          cmd /c "msvcbuild.bat static"
+          if ($LASTEXITCODE -ne 0) { throw "LuaJIT build failed" }
+          .\luajit.exe -v
+          Pop-Location
+
+      - name: Get the plugins
+        run: |
+          $plugins = @(
+            @('hchunhui/librime-lua', 'lua', $env:LIBRIME_LUA),
+            @('lotem/librime-octagram', 'octagram', $env:LIBRIME_OCTAGRAM),
+            @('rime/librime-predict', 'predict', $env:LIBRIME_PREDICT)
+          )
+          "RIME_PLUGINS=hchunhui/librime-lua lotem/librime-octagram rime/librime-predict" | Set-Content version-info.txt
+          "librime", (git describe --always) | Add-Content version-info.txt
+          foreach ($p in $plugins) {
+            git clone -q "https://github.com/$($p[0]).git" "plugins\$($p[1])"
+            git -C "plugins\$($p[1])" checkout -q $p[2]
+            if ($LASTEXITCODE -ne 0) { throw "checkout of $($p[0]) failed" }
+            $p[0], (git -C "plugins\$($p[1])" describe --always) | Add-Content version-info.txt
+          }
+          git -C plugins\lua apply "$env:GITHUB_WORKSPACE\plime\windows\librime\librime-lua-luajit.patch"
+          if ($LASTEXITCODE -ne 0) { throw "the librime-lua patch does not apply" }
+          "LuaJIT", (git -C "$env:GITHUB_WORKSPACE\luajit" describe --always) | Add-Content version-info.txt
+          Get-Content version-info.txt
+
+      - name: Build librime
+        env:
+          RIME_LUA_LIBRARY: ${{ github.workspace }}\luajit\src\lua51.lib
+          RIME_LUA_INCLUDE_DIR: ${{ github.workspace }}\luajit\src
+        run: .\build.bat
+
+      - name: Check that rime.dll carries LuaJIT
+        run: |
+          $dll = 'dist\lib\rime.dll'
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll))
+          if (-not $text.Contains('LuaJIT')) { throw "$dll does not carry LuaJIT" }
+          if ($text.Contains('Lua 5.4')) { throw "$dll still carries Lua 5.4" }
+          dumpbin /dependents $dll
+          New-Item -ItemType Directory -Force ..\out | Out-Null
+          Copy-Item $dll, version-info.txt ..\out\
+
+      - name: Upload rime.dll
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: librime-luajit-windows-x64
+          path: out/
+          if-no-files-found: error

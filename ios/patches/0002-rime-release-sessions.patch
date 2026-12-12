@@ -1,0 +1,11 @@
+--- a/engines/fcitx5-rime/src/rimeengine.cpp
++++ b/engines/fcitx5-rime/src/rimeengine.cpp
+@@ -387,6 +387,8 @@ void RimeEngine::setSubConfig(const std::string &path,
+         deploy();
+     } else if (path == "sync") {
+         sync(/*userTriggered=*/true);
++    } else if (path == "release") {
++        releaseAllSession(/*snapshot=*/true);
+     }
+ }
+ 

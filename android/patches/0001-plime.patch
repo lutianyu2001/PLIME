@@ -1,0 +1,2322 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 53f1eb8c..90fe6d0f 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -9,11 +9,15 @@ plugins {
+     alias(libs.plugins.ksp)
+ }
+ 
++// PLIME: the Rime data with the model (android/build.sh), and for the Large model librime built against LuaJIT
++val plimeRimeData = project.findProperty("plimeRimeData") as String?
++val plimeRimePrefix = project.findProperty("plimeRimePrefix") as String?
++
+ android {
+     namespace = "org.fcitx.fcitx5.android"
+ 
+     defaultConfig {
+-        applicationId = "org.fcitx.fcitx5.android"
++        applicationId = "io.github.lutianyu2001.plime"
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+ 
+         @Suppress("UnstableApiUsage")
+@@ -27,8 +31,12 @@ android {
+                     // android specific modules
+                     "androidfrontend",
+                     "androidkeyboard",
+-                    "androidnotification"
++                    "androidnotification",
++                    // PLIME: the Rime addon of plugin/rime, built into the app
++                    "rime"
+                 )
++                plimeRimeData?.let { arguments("-DPLIME_RIME_DATA=$it") }
++                plimeRimePrefix?.let { arguments("-DPLIME_RIME_PREFIX=$it") }
+             }
+         }
+     }
+@@ -42,13 +50,13 @@ android {
+         release {
+             resValue("mipmap", "app_icon", "@mipmap/ic_launcher")
+             resValue("mipmap", "app_icon_round", "@mipmap/ic_launcher_round")
+-            resValue("string", "app_name", "@string/app_name_release")
++            resValue("string", "app_name", "PLIME")
+             proguardFile("proguard-rules.pro")
+         }
+         debug {
+             resValue("mipmap", "app_icon", "@mipmap/ic_launcher_debug")
+             resValue("mipmap", "app_icon_round", "@mipmap/ic_launcher_round_debug")
+-            resValue("string", "app_name", "@string/app_name_debug")
++            resValue("string", "app_name", "PLIME Debug")
+         }
+     }
+ 
+@@ -58,6 +66,11 @@ android {
+     }
+ }
+ 
++// PLIME: as plugin/rime does, Rime's shared data finds OpenCC's data under rime-data/opencc
++generateDataDescriptor {
++    symlinks.put("usr/share/rime-data/opencc", "usr/share/opencc")
++}
++
+ fcitxComponent {
+     includeLibs = listOf(
+         "fcitx5",
+diff --git a/app/src/main/cpp/CMakeLists.txt b/app/src/main/cpp/CMakeLists.txt
+index 96454f12..e997b314 100644
+--- a/app/src/main/cpp/CMakeLists.txt
++++ b/app/src/main/cpp/CMakeLists.txt
+@@ -31,6 +31,9 @@ add_subdirectory(androidfrontend)
+ add_subdirectory(androidkeyboard)
+ add_subdirectory(androidnotification)
+ 
++# PLIME: the Rime addon, built into the app instead of its plugin APK
++add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../plugin/rime/src/main/cpp" plugin-rime)
++
+ # prebuilt libuv
+ set(libuv_DIR "${PREBUILT_DIR}/libuv/${ANDROID_ABI}/lib/cmake/libuv")
+ find_package(libuv)
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/core/Fcitx.kt b/app/src/main/java/org/fcitx/fcitx5/android/core/Fcitx.kt
+index 3a2aa0b4..4552c47c 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/core/Fcitx.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/core/Fcitx.kt
+@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
+ import org.fcitx.fcitx5.android.FcitxApplication
+ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.core.data.DataManager
++import org.fcitx.fcitx5.android.core.data.PlimeData
+ import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.utils.ImmutableGraph
+@@ -423,11 +424,16 @@ class Fcitx(private val context: Context) : FcitxAPI, FcitxLifecycleOwner {
+     private val dispatcher = FcitxDispatcher(object : FcitxDispatcher.FcitxController {
+         override fun nativeStartup() {
+             DataManager.sync()
++            // PLIME: Rime the default input method, and the user directory cleared of an older install's data
++            with(FcitxApplication.getInstance().directBootAwareContext) {
++                runCatching { PlimeData.setUp(getExternalFilesDir(null) ?: filesDir) }
++                    .onFailure { Timber.e(it, "Failed to set up PLIME") }
++            }
+             val locale = Locales.fcitxLocale
+             val dataDir = DataManager.dataDir.absolutePath
+             val plugins = DataManager.getLoadedPlugins()
+             val nativeLibDir = StringBuilder(context.applicationInfo.nativeLibraryDir)
+-            val extDomains = arrayListOf<String>()
++            val extDomains = arrayListOf("fcitx5-rime")
+             plugins.forEach {
+                 if (it.nativeLibraryDir.isNotBlank()) {
+                     nativeLibDir.append(':')
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/data/prefs/AppPrefs.kt b/app/src/main/java/org/fcitx/fcitx5/android/data/prefs/AppPrefs.kt
+index bed1cbfe..8973000e 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/data/prefs/AppPrefs.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/data/prefs/AppPrefs.kt
+@@ -18,6 +18,7 @@ import org.fcitx.fcitx5.android.input.candidates.floating.FloatingCandidatesOrie
+ import org.fcitx.fcitx5.android.input.candidates.horizontal.HorizontalCandidateMode
+ import org.fcitx.fcitx5.android.input.keyboard.KeyboardHeightPercentBase
+ import org.fcitx.fcitx5.android.input.keyboard.LangSwitchBehavior
++import org.fcitx.fcitx5.android.input.keyboard.PlimeCaretSlide
+ import org.fcitx.fcitx5.android.input.keyboard.SpaceLongPressBehavior
+ import org.fcitx.fcitx5.android.input.keyboard.SwipeSymbolDirection
+ import org.fcitx.fcitx5.android.input.picker.PickerWindow
+@@ -159,7 +160,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
+         val swipeSymbolDirection = enumList(
+             R.string.swipe_symbol_behavior,
+             "swipe_symbol_behavior",
+-            SwipeSymbolDirection.Down
++            // PLIME: up, as the skin types the small symbols
++            SwipeSymbolDirection.Up
+         )
+         val longPressDelay = int(
+             R.string.keyboard_long_press_delay,
+@@ -175,8 +177,12 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
+             "space_long_press_behavior",
+             SpaceLongPressBehavior.None
+         )
+-        val spaceSwipeMoveCursor =
+-            switch(R.string.space_swipe_move_cursor, "space_swipe_move_cursor", true)
++        // PLIME: the keys a sideways slide moving the caret starts on, in place of the space bar's switch
++        val caretSlide = enumList(
++            R.string.plime_caret_slide,
++            "plime_caret_slide",
++            PlimeCaretSlide.LettersAndSpace
++        )
+         val showLangSwitchKey =
+             switch(R.string.show_lang_switch_key, "show_lang_switch_key", true)
+         val langSwitchKeyBehavior = enumList(
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemeManager.kt b/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemeManager.kt
+index 93ba4d47..d51b7e45 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemeManager.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemeManager.kt
+@@ -24,6 +24,9 @@ object ThemeManager {
+     }
+ 
+     val BuiltinThemes = listOf(
++        // PLIME: its own themes first
++        PlimeTheme.Light,
++        PlimeTheme.Dark,
+         ThemePreset.MaterialLight,
+         ThemePreset.MaterialDark,
+         ThemePreset.PixelLight,
+@@ -35,7 +38,7 @@ object ThemeManager {
+         ThemePreset.AMOLEDBlack,
+     )
+ 
+-    val DefaultTheme = ThemePreset.PixelDark
++    val DefaultTheme = PlimeTheme.Light // PLIME
+ 
+     private var monetThemes = listOf(ThemeMonet.getLight(), ThemeMonet.getDark())
+ 
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemePrefs.kt b/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemePrefs.kt
+index d3b4948d..ff8885fd 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemePrefs.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/data/theme/ThemePrefs.kt
+@@ -9,7 +9,6 @@ import android.content.SharedPreferences
+ import android.os.Build
+ import androidx.annotation.StringRes
+ import androidx.core.content.edit
+-import org.fcitx.fcitx5.android.BuildConfig
+ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
+ import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceCategory
+@@ -34,7 +33,7 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+         return pref
+     }
+ 
+-    val keyBorder = switch(R.string.key_border, "key_border", false)
++    val keyBorder = switch(R.string.key_border, "key_border", true) // PLIME: the skin's keys and their lower edge
+ 
+     val keyBorderStroke = switch(
+         R.string.key_border_stroke, "key_border_stroke", false,
+@@ -51,10 +50,10 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+             R.string.key_horizontal_margin,
+             R.string.portrait,
+             "key_horizontal_margin",
+-            3,
++            1, // PLIME: the skin's inset, 1 pt
+             R.string.landscape,
+             "key_horizontal_margin_landscape",
+-            3,
++            1,
+             0,
+             24,
+             "dp"
+@@ -71,10 +70,10 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+             R.string.key_vertical_margin,
+             R.string.portrait,
+             "key_vertical_margin",
+-            7,
++            1, // PLIME: the skin's inset, 1 pt
+             R.string.landscape,
+             "key_vertical_margin_landscape",
+-            4,
++            1,
+             0,
+             24,
+             "dp"
+@@ -83,7 +82,7 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+         keyVerticalMarginLandscape = secondary
+     }
+ 
+-    val keyRadius = int(R.string.key_radius, "key_radius", 4, 0, 48, "dp")
++    val keyRadius = int(R.string.key_radius, "key_radius", 7, 0, 48, "dp") // PLIME: the skin's corner radius
+ 
+     val textEditingButtonRadius =
+         int(R.string.text_editing_button_radius, "text_editing_button_radius", 8, 0, 48, "dp")
+@@ -94,13 +93,14 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+     enum class PunctuationPosition(override val stringRes: Int) : ManagedPreferenceEnum {
+         None(R.string.punctuation_pos_none),
+         Bottom(R.string.punctuation_pos_bottom),
+-        TopRight(R.string.punctuation_pos_top_right);
++        TopRight(R.string.punctuation_pos_top_right),
++        TopLeft(R.string.punctuation_pos_top_left);
+     }
+ 
+     val punctuationPosition = enumList(
+         R.string.punctuation_position,
+         "punctuation_position",
+-        PunctuationPosition.Bottom
++        PunctuationPosition.TopLeft // PLIME: the skin's symbols sit at the top left of the key
+     )
+ 
+     enum class NavbarBackground(override val stringRes: Int) : ManagedPreferenceEnum {
+@@ -143,7 +143,7 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+     val lightModeTheme = themePreference(
+         R.string.light_mode_theme,
+         "light_mode_theme",
+-        if (BuildConfig.DEBUG) ThemePreset.MaterialLight else ThemePreset.PixelLight,
++        PlimeTheme.Light, // PLIME
+         enableUiOn = {
+             followSystemDayNightTheme.getValue()
+         })
+@@ -151,7 +151,7 @@ class ThemePrefs(sharedPreferences: SharedPreferences) :
+     val darkModeTheme = themePreference(
+         R.string.dark_mode_theme,
+         "dark_mode_theme",
+-        if (BuildConfig.DEBUG) ThemePreset.MaterialDark else ThemePreset.PixelDark,
++        PlimeTheme.Dark, // PLIME
+         enableUiOn = {
+             followSystemDayNightTheme.getValue()
+         })
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt
+index 261d8150..02f70c95 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/InputView.kt
+@@ -24,6 +24,8 @@ import org.fcitx.fcitx5.android.daemon.launchOnReady
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.data.prefs.ManagedPreferenceProvider
+ import org.fcitx.fcitx5.android.data.theme.Theme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
+ import org.fcitx.fcitx5.android.input.broadcast.InputBroadcaster
+@@ -65,6 +67,7 @@ import splitties.views.dsl.core.matchParent
+ import splitties.views.dsl.core.view
+ import splitties.views.dsl.core.wrapContent
+ import splitties.views.imageDrawable
++import kotlin.math.roundToInt
+ import timber.log.Timber
+ 
+ @SuppressLint("ViewConstructor")
+@@ -173,6 +176,9 @@ class InputView(
+                 else -> keyboardHeightPercent
+             }.getValue()
+             Timber.d("keyboardHeightPx get(): baseType=${baseType}, base=${base}, percent=${percent}")
++            // PLIME: upright, the skin's 215 points at the default 30%, scaled with the setting
++            if (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
++                return (PlimeSkin.pt(context, PlimeSkin.KEYS) * percent / 30f).roundToInt()
+             return base * percent / 100
+         }
+ 
+@@ -223,6 +229,8 @@ class InputView(
+         broadcaster.onImeUpdate(fcitx.runImmediately { inputMethodEntryCached })
+ 
+         customBackground.imageDrawable = theme.backgroundDrawable(keyBorder)
++        // PLIME: the keys on the skin's keyboard color, the bar above them on the system's (backgroundColor)
++        if (PlimeTheme.isPlime(theme)) windowManager.view.setBackgroundColor(theme.keyboardColor)
+ 
+         keyboardView = constraintLayout {
+             // allow MotionEvent to be delivered to keyboard while pressing on padding views.
+@@ -233,7 +241,7 @@ class InputView(
+                 centerVertically()
+                 centerHorizontally()
+             })
+-            add(kawaiiBar.view, lParams(matchParent, dp(KawaiiBarComponent.HEIGHT)) {
++            add(kawaiiBar.view, lParams(matchParent, KawaiiBarComponent.heightPx(context)) {
+                 topOfParent()
+                 centerHorizontally()
+             })
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt
+index fe90eda6..aafb55bc 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/KawaiiBarComponent.kt
+@@ -34,6 +34,7 @@ import org.fcitx.fcitx5.android.data.clipboard.ClipboardManager
+ import org.fcitx.fcitx5.android.data.clipboard.db.ClipboardEntry
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.State.ClickToAttachWindow
+ import org.fcitx.fcitx5.android.input.bar.ExpandButtonStateMachine.State.ClickToDetachWindow
+@@ -538,6 +539,9 @@ class KawaiiBarComponent : UniqueViewComponent<KawaiiBarComponent, FrameLayout>(
+ 
+     companion object {
+         const val HEIGHT = 40
++
++        /** PLIME: the skin's 41 points */
++        fun heightPx(ctx: android.content.Context) = PlimeSkin.px(ctx, PlimeSkin.BAR)
+     }
+ 
+     fun onKeyboardLayoutSwitched(isNumber: Boolean) {
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/CandidateUi.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/CandidateUi.kt
+index bb756df0..ec6e2c77 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/CandidateUi.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/CandidateUi.kt
+@@ -4,6 +4,8 @@
+  */
+ package org.fcitx.fcitx5.android.input.bar.ui
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.content.Context
+ import android.view.View
+ import org.fcitx.fcitx5.android.R
+@@ -25,11 +27,18 @@ class CandidateUi(override val ctx: Context, theme: Theme, private val horizonta
+         visibility = View.INVISIBLE
+     }
+ 
++    // PLIME: the skin's expand button, an eighth of the bar wide, its 16-point arrow level with the candidates' pills
++    private val plime = PlimeTheme.isPlime(theme)
++
+     override val root = ctx.constraintLayout {
+-        add(expandButton, lParams(dp(40)) {
++        add(expandButton, lParams(if (plime) 0 else dp(40)) {
+             centerVertically()
+             endOfParent()
++            if (plime) matchConstraintPercentWidth = 1f / 8
+         })
++        if (plime) expandButton.setIconSize(
++            PlimeSkin.px(ctx, 35f), PlimeSkin.pt(ctx, 8f + 30f / 2 - PlimeSkin.BAR / 2)
++        )
+         add(horizontalView, lParams {
+             centerVertically()
+             startOfParent()
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/IdleUi.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/IdleUi.kt
+index 14c09e6e..406010ab 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/IdleUi.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/IdleUi.kt
+@@ -114,7 +114,7 @@ class IdleUi(
+     }
+ 
+     private val idleBody = constraintLayout {
+-        val size = dp(KawaiiBarComponent.HEIGHT)
++        val size = KawaiiBarComponent.heightPx(ctx)
+         add(menuButton, lParams(size, size) {
+             startOfParent()
+             centerVertically()
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/ToolButton.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/ToolButton.kt
+index 1f15196e..724321a1 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/ToolButton.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/ToolButton.kt
+@@ -11,6 +11,7 @@ import android.widget.ImageView
+ import androidx.annotation.ColorInt
+ import androidx.annotation.DrawableRes
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
+ import org.fcitx.fcitx5.android.utils.borderlessRippleDrawable
+@@ -44,7 +45,7 @@ class ToolButton(context: Context) : CustomGestureView(context) {
+         }
+ 
+     constructor(context: Context, @DrawableRes icon: Int, theme: Theme) : this(context) {
+-        image.imageTintList = ColorStateList.valueOf(theme.altKeyTextColor)
++        image.imageTintList = ColorStateList.valueOf(PlimeTheme.toolbarIconColor(theme) ?: theme.altKeyTextColor)
+         setIcon(icon)
+         setPressHighlightColor(theme.keyPressHighlightColor)
+         add(image, lParams(wrapContent, wrapContent, gravityCenter))
+@@ -52,6 +53,14 @@ class ToolButton(context: Context) : CustomGestureView(context) {
+ 
+     fun iconAnimate(): ViewPropertyAnimator = image.animate()
+ 
++    /** PLIME: an icon [size] pixels square, its center moved down by [dy] pixels */
++    fun setIconSize(size: Int, dy: Float = 0f) {
++        image.padding = 0
++        image.scaleType = ImageView.ScaleType.FIT_CENTER
++        image.layoutParams = image.layoutParams.apply { width = size; height = size }
++        image.translationY = dy
++    }
++
+     fun setIcon(@DrawableRes icon: Int) {
+         image.imageResource = icon
+     }
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/idle/NumberRow.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/idle/NumberRow.kt
+index 85500d7c..84821594 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/idle/NumberRow.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/bar/ui/idle/NumberRow.kt
+@@ -32,7 +32,7 @@ class NumberRow(ctx: Context, theme: Theme) : BaseKeyboard(ctx, theme, Layout) {
+             val dir = if (context.resources.configuration.layoutDirection == LAYOUT_DIRECTION_LTR) 1 else -1
+             val sx = startEvent.x * dir
+             val cx = ev.getX(ev.actionIndex) * dir
+-            val shouldCollapse = cx > sx && abs(cx - sx) > dp(KawaiiBarComponent.HEIGHT)
++            val shouldCollapse = cx > sx && abs(cx - sx) > KawaiiBarComponent.heightPx(context)
+             if (shouldCollapse) {
+                 Timber.d("NumberRow: intercepted gesture from child keyboard to handle swipe")
+                 resetState()
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/CandidateItemUi.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/CandidateItemUi.kt
+index 5dbfb804..9a2052de 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/CandidateItemUi.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/CandidateItemUi.kt
+@@ -5,7 +5,11 @@
+ 
+ package org.fcitx.fcitx5.android.input.candidates
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.content.Context
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.InsetDrawable
+ import androidx.core.text.buildSpannedString
+ import androidx.core.text.color
+ import org.fcitx.fcitx5.android.core.CandidateWord
+@@ -13,6 +17,7 @@ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.input.AutoScaleTextView
+ import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView
+ import org.fcitx.fcitx5.android.utils.pressHighlightDrawable
++import splitties.dimensions.dp
+ import splitties.views.dsl.core.Ui
+ import splitties.views.dsl.core.add
+ import splitties.views.dsl.core.lParams
+@@ -26,13 +31,53 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
+     private val text = view(::AutoScaleTextView) {
+         scaleMode = AutoScaleTextView.Mode.Proportional
+         textSize = 20f // sp
++        // PLIME: the skin's 18 points
++        if (PlimeTheme.isPlime(theme)) {
++            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(ctx, 18f))
++            includeFontPadding = false
++        }
+         isSingleLine = true
+         gravity = gravityCenter
+         setTextColor(theme.candidateTextColor)
+     }
+ 
++    private val plime = PlimeTheme.isPlime(theme)
++
++    /**
++     * PLIME: a pill as the skin draws it, 8 points below the bar's top and 3 above its bottom; a layer inset, which
++     * unlike an InsetDrawable gives the view no padding
++     */
++    private fun pill(color: Int) = android.graphics.drawable.LayerDrawable(arrayOf(GradientDrawable().apply {
++        setColor(color)
++        cornerRadius = PlimeSkin.pt(ctx, 7f)
++    })).apply { setLayerInset(0, 0, PlimeSkin.px(ctx, 8f), 0, PlimeSkin.px(ctx, 3f)) }
++
++    private val normalBackground: android.graphics.drawable.Drawable =
++        if (plime) pill(android.graphics.Color.TRANSPARENT).let {
++            android.graphics.drawable.StateListDrawable().apply {
++                addState(intArrayOf(android.R.attr.state_pressed), pill(theme.keyPressHighlightColor))
++                addState(intArrayOf(), it)
++            }
++        } else pressHighlightDrawable(theme.keyPressHighlightColor)
++
++    // PLIME: the first candidate on the theme's active color, as PLIME's themes draw it
++    private val preferredBackground: android.graphics.drawable.Drawable = if (plime) pill(theme.genericActiveBackgroundColor) else
++        InsetDrawable(GradientDrawable().apply {
++            setColor(theme.genericActiveBackgroundColor)
++            cornerRadius = ctx.dp(7).toFloat()
++        }, ctx.dp(2), ctx.dp(5), ctx.dp(2), ctx.dp(5))
++
++    private var shown: CandidateWord = CandidateWord.Empty
++
++    var preferred = false
++        set(value) {
++            if (field == value) return
++            field = value
++            render()
++        }
++
+     override val root = view(::CustomGestureView) {
+-        background = pressHighlightDrawable(theme.keyPressHighlightColor)
++        background = normalBackground
+ 
+         /**
+          * candidate long press feedback is handled by [org.fcitx.fcitx5.android.input.BaseInputView.showCandidateActionMenu]
+@@ -41,12 +86,25 @@ class CandidateItemUi(override val ctx: Context, val theme: Theme) : Ui {
+ 
+         add(text, lParams(wrapContent, matchParent) {
+             gravity = gravityCenter
++            // PLIME: centered in the pill, not in the whole bar
++            if (plime) {
++                topMargin = PlimeSkin.px(ctx, 8f)
++                bottomMargin = PlimeSkin.px(ctx, 3f)
++            }
+         })
+     }
+ 
+     fun updateCandidate(candidate: CandidateWord) {
+-        val fg = theme.candidateTextColor
+-        val altFg = theme.candidateCommentColor
++        shown = candidate
++        render()
++    }
++
++    private fun render() {
++        val candidate = shown
++        root.background = if (preferred) preferredBackground else normalBackground
++        val fg = if (preferred) theme.genericActiveForegroundColor else theme.candidateTextColor
++        val altFg = if (preferred) theme.genericActiveForegroundColor else theme.candidateCommentColor
++        text.setTextColor(fg)
+         text.text = buildSpannedString {
+             color(fg) {
+                 append(candidate.text)
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/ExpandedCandidateLayout.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/ExpandedCandidateLayout.kt
+index d59cc91a..332b2cce 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/ExpandedCandidateLayout.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/ExpandedCandidateLayout.kt
+@@ -17,6 +17,7 @@ import org.fcitx.fcitx5.android.input.keyboard.BaseKeyboard
+ import org.fcitx.fcitx5.android.input.keyboard.ImageKeyView
+ import org.fcitx.fcitx5.android.input.keyboard.ImageLayoutSwitchKey
+ import org.fcitx.fcitx5.android.input.keyboard.KeyDef
++import org.fcitx.fcitx5.android.input.keyboard.PlimeTextKey
+ import org.fcitx.fcitx5.android.input.keyboard.ReturnKey
+ import org.fcitx.fcitx5.android.utils.setVerticalScrollbarThumbColor
+ import org.fcitx.fcitx5.android.utils.singleSideBorderDrawable
+@@ -48,10 +49,15 @@ class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout
+             const val UpBtnId = 0xff55
+             const val DownBtnId = 0xff56
+ 
++            const val BackBtnLabel = "B"
++
++            // PLIME: the 仿搜狗 skin's column: back, backspace, page up, page down
+             val Layout: List<List<KeyDef>> = listOf(
++                listOf(PlimeTextKey.back(BackBtnLabel, 1f)),
++                listOf(BackspaceKey(percentWidth = 1f, KeyDef.Appearance.Variant.Alternative)),
+                 listOf(
+                     ImageLayoutSwitchKey(
+-                        R.drawable.ic_baseline_arrow_upward_24,
++                        R.drawable.ic_baseline_expand_less_24,
+                         to = UpBtnLabel,
+                         percentWidth = 1f,
+                         variant = KeyDef.Appearance.Variant.Alternative,
+@@ -60,25 +66,22 @@ class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout
+                 ),
+                 listOf(
+                     ImageLayoutSwitchKey(
+-                        R.drawable.ic_baseline_arrow_downward_24,
++                        R.drawable.ic_baseline_expand_more_24,
+                         to = DownBtnLabel,
+                         percentWidth = 1f,
+                         variant = KeyDef.Appearance.Variant.Alternative,
+                         viewId = DownBtnId
+                     )
+-                ),
+-                listOf(BackspaceKey(percentWidth = 1f, KeyDef.Appearance.Variant.Alternative)),
+-                listOf(ReturnKey(percentWidth = 1f))
++                )
+             )
+         }
+ 
+         val pageUpBtn: ImageKeyView by lazy { findViewById(UpBtnId) }
+         val pageDnBtn: ImageKeyView by lazy { findViewById(DownBtnId) }
+         val backspace: ImageKeyView by lazy { findViewById(R.id.button_backspace) }
+-        val `return`: ImageKeyView by lazy { findViewById(R.id.button_return) }
+ 
+         override fun onReturnDrawableUpdate(returnDrawable: Int) {
+-            `return`.img.imageResource = returnDrawable
++            // no Enter here
+         }
+     }
+ 
+@@ -155,7 +158,7 @@ class ExpandedCandidateLayout(context: Context, theme: Theme) : ConstraintLayout
+             bottomOfParent()
+         })
+         add(embeddedKeyboard, lParams {
+-            matchConstraintPercentWidth = 0.15f
++            matchConstraintPercentWidth = 0.158f
+             topOfParent()
+             leftToRightOf(recyclerView)
+             rightOfParent()
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/window/BaseExpandedCandidateWindow.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/window/BaseExpandedCandidateWindow.kt
+index 95194b12..502036ff 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/window/BaseExpandedCandidateWindow.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/expanded/window/BaseExpandedCandidateWindow.kt
+@@ -93,6 +93,7 @@ abstract class BaseExpandedCandidateWindow<T : BaseExpandedCandidateWindow<T>> :
+             when (it.act) {
+                 ExpandedCandidateLayout.Keyboard.UpBtnLabel -> prevPage()
+                 ExpandedCandidateLayout.Keyboard.DownBtnLabel -> nextPage()
++                ExpandedCandidateLayout.Keyboard.BackBtnLabel -> windowManager.attachWindow(KeyboardWindow)
+             }
+         } else {
+             commonKeyActionListener.listener.onKeyAction(it, source)
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateComponent.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateComponent.kt
+index 6121a824..5a1355bc 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateComponent.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateComponent.kt
+@@ -5,6 +5,8 @@
+ 
+ package org.fcitx.fcitx5.android.input.candidates.horizontal
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.content.res.Configuration
+ import android.graphics.drawable.ShapeDrawable
+ import android.graphics.drawable.shapes.RectShape
+@@ -45,7 +47,11 @@ class HorizontalCandidateComponent :
+     private val inputView by manager.inputView()
+     private val bar: KawaiiBarComponent by manager.must()
+ 
+-    private val fillStyle by AppPrefs.getInstance().keyboard.horizontalCandidateStyle
++    private val fillStylePref by AppPrefs.getInstance().keyboard.horizontalCandidateStyle
++
++    // PLIME: candidates as wide as their text, from the left, as the skin lays them out
++    private val plime by lazy { PlimeTheme.isPlime(theme) }
++    private val fillStyle get() = if (plime) HorizontalCandidateMode.NeverFillWidth else fillStylePref
+     private val maxSpanCountPref by lazy {
+         AppPrefs.getInstance().keyboard.run {
+             if (context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
+@@ -162,7 +168,11 @@ class HorizontalCandidateComponent :
+             itemAnimator = null
+             adapter = this@HorizontalCandidateComponent.adapter
+             layoutManager = this@HorizontalCandidateComponent.layoutManager
+-            addItemDecoration(FlexboxVerticalDecoration(dividerDrawable))
++            if (plime) {
++                // PLIME: no dividers; the first candidate starts 8 points from the left
++                setPadding(PlimeSkin.px(context, 5f), 0, 0, 0)
++                clipToPadding = false
++            } else addItemDecoration(FlexboxVerticalDecoration(dividerDrawable))
+         }
+     }
+ 
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateViewAdapter.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateViewAdapter.kt
+index 30691c23..bdcb5e28 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateViewAdapter.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/candidates/horizontal/HorizontalCandidateViewAdapter.kt
+@@ -5,12 +5,14 @@
+ 
+ package org.fcitx.fcitx5.android.input.candidates.horizontal
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.annotation.SuppressLint
+ import android.view.ViewGroup
+ import androidx.annotation.CallSuper
+ import androidx.recyclerview.widget.RecyclerView
+ import com.google.android.flexbox.FlexboxLayoutManager
+ import org.fcitx.fcitx5.android.core.CandidateWord
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.input.candidates.CandidateItemUi
+ import org.fcitx.fcitx5.android.input.candidates.CandidateViewHolder
+@@ -47,15 +49,27 @@ open class HorizontalCandidateViewAdapter(val theme: Theme) :
+     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CandidateViewHolder {
+         val ui = CandidateItemUi(parent.context, theme)
+         ui.root.apply {
++            if (PlimeTheme.isPlime(theme)) {
++                // PLIME: 8 points around the text, 6 between two candidates, as the skin has them
++                val pad = PlimeSkin.px(context, 8f)
++                val gap = PlimeSkin.px(context, 3f)
++                minimumWidth = 0
++                setPadding(pad, 0, pad, 0)
++                layoutParams = FlexboxLayoutManager.LayoutParams(wrapContent, matchParent).apply {
++                    leftMargin = gap; rightMargin = gap
++                }
++            } else {
+             minimumWidth = dp(40)
+             setPaddingDp(10, 0, 10, 0)
+             layoutParams = FlexboxLayoutManager.LayoutParams(wrapContent, matchParent)
++            }
+         }
+         return CandidateViewHolder(ui)
+     }
+ 
+     @CallSuper
+     override fun onBindViewHolder(holder: CandidateViewHolder, position: Int) {
++        holder.ui.preferred = position == 0 && PlimeTheme.highlightsFirstCandidate(theme)
+         holder.update(position, candidates[position])
+     }
+ 
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/BaseKeyboard.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/BaseKeyboard.kt
+index 84a21447..a4d1a546 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/BaseKeyboard.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/BaseKeyboard.kt
+@@ -20,6 +20,8 @@ import org.fcitx.fcitx5.android.core.KeySym
+ import org.fcitx.fcitx5.android.data.InputFeedbacks
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.GestureType
+ import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.OnGestureListener
+@@ -57,12 +59,23 @@ abstract class BaseKeyboard(
+     private val expandKeypressArea by prefs.keyboard.expandKeypressArea
+     private val swipeSymbolDirection by prefs.keyboard.swipeSymbolDirection
+ 
+-    private val spaceSwipeMoveCursor = prefs.keyboard.spaceSwipeMoveCursor
++    private val caretSlide = prefs.keyboard.caretSlide
+     private val spaceKeys = mutableListOf<KeyView>()
+-    private val spaceSwipeChangeListener = ManagedPreference.OnChangeListener<Boolean> { _, v ->
+-        spaceKeys.forEach {
+-            it.swipeEnabled = v
++    private val letterKeys = mutableListOf<KeyView>()
++    private val caretSlideChangeListener = ManagedPreference.OnChangeListener<PlimeCaretSlide> { _, _ ->
++        spaceKeys.forEach { updateCaretSlide(it, true) }
++        letterKeys.forEach { updateCaretSlide(it, false) }
++    }
++
++    /** PLIME: whether a slide on the space bar, or on a letter, moves the caret, as the setting says */
++    private fun updateCaretSlide(view: KeyView, space: Boolean) {
++        val on = when (caretSlide.getValue()) {
++            PlimeCaretSlide.LettersAndSpace -> true
++            PlimeCaretSlide.SpaceOnly -> space
++            PlimeCaretSlide.Off -> false
+         }
++        if (PlimeTheme.isPlime(theme)) view.onCaretSlide = if (on) caretSlider(view) else null
++        else if (space) view.swipeEnabled = on
+     }
+ 
+     private val vivoKeypressWorkaround by prefs.advanced.vivoKeypressWorkaround
+@@ -141,7 +154,7 @@ abstract class BaseKeyboard(
+                 centerHorizontally()
+             })
+         }
+-        spaceSwipeMoveCursor.registerOnChangeListener(spaceSwipeChangeListener)
++        caretSlide.registerOnChangeListener(caretSlideChangeListener)
+     }
+ 
+     private fun createKeyView(def: KeyDef): KeyView {
+@@ -160,7 +173,7 @@ abstract class BaseKeyboard(
+             }
+             if (def is SpaceKey) {
+                 spaceKeys.add(this)
+-                swipeEnabled = spaceSwipeMoveCursor.getValue()
++                swipeEnabled = caretSlide.getValue() != PlimeCaretSlide.Off
+                 swipeRepeatEnabled = true
+                 swipeThresholdX = selectionSwipeThreshold
+                 swipeThresholdY = disabledSwipeThreshold
+@@ -345,6 +358,24 @@ abstract class BaseKeyboard(
+                     }
+                 }
+             }
++            // PLIME: a sideways slide on a letter or the space bar moves the caret, as 元书 does: one Left or Right
++            // to fcitx a step, which Rime takes in its composition and the text field gets when there is none
++            if (PlimeTheme.isPlime(theme) && (def is PlimeLetterKey || def is SpaceKey)) {
++                caretSlideBegin = PlimeSkin.pt(context, 30f)
++                caretSlideStep = PlimeSkin.pt(context, 15f)
++                if (def is SpaceKey) swipeEnabled = false else letterKeys.add(this)
++                updateCaretSlide(this, def is SpaceKey)
++            }
++        }
++    }
++
++    private fun caretSlider(view: KeyView): (Int) -> Unit = { steps ->
++        onPopupAction(PopupAction.DismissAction(view.id))
++        val sym = if (steps > 0) FcitxKeyMapping.FcitxKey_Right else FcitxKeyMapping.FcitxKey_Left
++        val action = KeyAction.SymAction(KeySym(sym), KeyStates.Virtual)
++        repeat(steps.absoluteValue) {
++            onAction(action)
++            if (hapticOnRepeat) InputFeedbacks.hapticFeedback(view)
+         }
+     }
+ 
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
+index 3847b97f..00a5c788 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CommonKeyActionListener.kt
+@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
+ import androidx.lifecycle.lifecycleScope
+ import kotlinx.coroutines.launch
+ import org.fcitx.fcitx5.android.core.FcitxAPI
++import org.fcitx.fcitx5.android.core.KeyState
+ import org.fcitx.fcitx5.android.daemon.launchOnReady
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.input.broadcast.PreeditEmptyStateComponent
+@@ -69,6 +70,11 @@ class CommonKeyActionListener :
+         if (inputMethodEntryCached.languageCode.startsWith("zh")) {
+             // Chinese: select 1st candidate, except prediction candidates
+             if (clientPreeditCached.isNotEmpty() || inputPanelCached.preedit.isNotEmpty()) {
++                // PLIME: with the caret moved back, what follows it goes first, as Enter leaves it out; the first
++                // candidate then covers the whole of what is left, and selecting it commits it
++                inputPanelCached.preedit.run {
++                    if (cursor in 0 until length) repeat(length - cursor) { sendKey("Delete") }
++                }
+                 // preedit not empty, maybe there are candidates to select ...
+                 select(0)
+             }
+@@ -131,6 +137,24 @@ class CommonKeyActionListener :
+                         }
+                     }
+                 }
++                is KeyAction.PlimeLatinToggleAction -> service.postFcitxJob {
++                    // Rime's Latin Mode, the first entry of fcitx5-rime's input method menu (it inserts the schemas
++                    // after it); another input method switches as the globe does. While Rime composes, a Shift_L
++                    // press and release instead: rime-ice's switch key, it commits the letters typed (not the
++                    // strip, which has spaces between syllables) and switches
++                    val rime = statusAreaActionsCached.firstOrNull { it.name == "fcitx-rime-im" }
++                    if (rime != null && inputPanelCached.preedit.isNotEmpty()) {
++                        sendKey("Shift_L")
++                        sendKey("Shift_L", KeyState.Shift.state, up = true)
++                    } else {
++                        rime?.menu?.firstOrNull { !it.isSeparator }?.let { activateAction(it.id) } ?: toggleIme()
++                    }
++                }
++                is KeyAction.PlimeCommitCandidateAction -> service.postFcitxJob { commitAndReset() }
++                is KeyAction.PlimeSymbolAction -> service.postFcitxJob {
++                    commitAndReset()
++                    sendKey(action.key)
++                }
+                 is ShowInputMethodPickerAction -> showInputMethodPicker()
+                 is MoveSelectionAction -> {
+                     when (backspaceSwipeState) {
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CustomGestureView.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CustomGestureView.kt
+index b7680446..437bad0f 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CustomGestureView.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/CustomGestureView.kt
+@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
+ import org.fcitx.fcitx5.android.data.InputFeedbacks
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.input.keyboard.CustomGestureView.OnGestureListener
++import kotlin.math.abs
+ 
+ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
+ 
+@@ -71,6 +72,20 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
+     var swipeThresholdX = 24f
+     var swipeThresholdY = 24f
+ 
++    /**
++     * PLIME: called with the steps a sideways slide moves the caret by (negative: left). The slide begins once the
++     * finger is [caretSlideBegin] sideways, and further sideways than up or down; from then on the key is not typed
++     * and its swipe up is off until the finger lifts. Its n-th step comes at ([caretSlideSkip] + n) × [caretSlideStep].
++     */
++    var onCaretSlide: ((Int) -> Unit)? = null
++    var caretSlideBegin = 0f
++    var caretSlideStep = 1f
++    var caretSlideSkip = 2
++    private var caretDownX = 0f
++    private var caretDownY = 0f
++    private var caretSliding = false
++    private var caretSteps = 0
++
+     private var swipeRepeatTriggered = false
+     private var swipeLastX = -1f
+     private var swipeLastY = -1f
+@@ -114,6 +129,10 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
+ 
+     private fun resetState() {
+         touchMovedOutside = false
++        if (caretSliding) {
++            caretSliding = false
++            gestureConsumed = false
++        }
+         if (longPressEnabled) {
+             longPressTriggered = false
+             longPressJob?.cancel()
+@@ -177,6 +196,10 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
+                     swipeLastX = x
+                     swipeLastY = y
+                 }
++                caretDownX = x
++                caretDownY = y
++                caretSliding = false
++                caretSteps = 0
+             }
+             MotionEvent.ACTION_UP -> {
+                 isPressed = false
+@@ -222,6 +245,7 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
+                         isPressed = false
+                     }
+                 }
++                if (onCaretSlide != null && !longPressTriggered && !repeatStarted && caretSlide(x, y)) return true
+                 if (!swipeEnabled || longPressTriggered || repeatStarted) return true
+                 val countX = consumeSwipe(x, SwipeAxis.X)
+                 val countY = consumeSwipe(y, SwipeAxis.Y)
+@@ -245,6 +269,26 @@ open class CustomGestureView(ctx: Context) : FrameLayout(ctx) {
+         return true
+     }
+ 
++    private fun caretSlide(x: Float, y: Float): Boolean {
++        val dx = x - caretDownX
++        if (!caretSliding) {
++            if (abs(dx) < caretSlideBegin || abs(dx) <= abs(y - caretDownY)) return false
++            caretSliding = true
++            gestureConsumed = true
++            isPressed = false
++            longPressJob?.cancel()
++            longPressJob = null
++            repeatJob?.cancel()
++            repeatJob = null
++        }
++        val steps = ((abs(dx) / caretSlideStep).toInt() - caretSlideSkip).coerceAtLeast(0) * (if (dx < 0) -1 else 1)
++        if (steps != caretSteps) {
++            onCaretSlide?.invoke(steps - caretSteps)
++            caretSteps = steps
++        }
++        return true
++    }
++
+     private fun dispatchGestureEvent(
+         type: GestureType,
+         x: Float,
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyAction.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyAction.kt
+index 192cfbad..001be120 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyAction.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyAction.kt
+@@ -29,6 +29,15 @@ sealed class KeyAction {
+ 
+     data object LangSwitchAction : KeyAction()
+ 
++    /** PLIME: the 中/英 key, switching Rime between Chinese and English (its ascii_mode) */
++    data object PlimeLatinToggleAction : KeyAction()
++
++    /** PLIME: commits the first candidate while Rime composes, as before a symbol */
++    data object PlimeCommitCandidateAction : KeyAction()
++
++    /** PLIME: a symbol sent to Rime after the first candidate is committed */
++    data class PlimeSymbolAction(val key: String) : KeyAction()
++
+     data object ShowInputMethodPickerAction : KeyAction()
+ 
+     data class LayoutSwitchAction(val act: String = "") : KeyAction()
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDef.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDef.kt
+index 57f46197..2310da95 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDef.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyDef.kt
+@@ -21,6 +21,9 @@ open class KeyDef(
+         val viewId: Int,
+         val soundEffect: InputFeedbacks.SoundEffect
+     ) {
++        /** PLIME: the key's inset and where its labels sit, as the skin has them */
++        var skin = PlimeKeySkin()
++
+         enum class Variant {
+             Normal, AltForeground, Alternative, Accent
+         }
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyView.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyView.kt
+index 9bfc478c..0dc4d866 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyView.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyView.kt
+@@ -11,6 +11,7 @@ import android.content.res.Configuration
+ import android.graphics.Color
+ import android.graphics.Rect
+ import android.graphics.Typeface
++import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import android.graphics.drawable.ColorDrawable
+ import android.graphics.drawable.Drawable
+ import android.graphics.drawable.InsetDrawable
+@@ -25,6 +26,8 @@ import androidx.annotation.FloatRange
+ import androidx.constraintlayout.widget.ConstraintLayout
+ import androidx.core.view.updateLayoutParams
+ import org.fcitx.fcitx5.android.R
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.data.theme.ThemePrefs.PunctuationPosition
+@@ -66,14 +69,15 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
+         bordered = prefs.keyBorder.getValue()
+         borderStroke = prefs.keyBorderStroke.getValue()
+         rippled = prefs.keyRippleEffect.getValue()
+-        radius = dp(prefs.keyRadius.getValue().toFloat())
++        // PLIME: the radius and the margins are counted in the skin's points, the margins times the key's inset
++        radius = PlimeSkin.pt(ctx, prefs.keyRadius.getValue().toFloat())
+         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+         val hMarginPref =
+             if (landscape) prefs.keyHorizontalMarginLandscape else prefs.keyHorizontalMargin
+         val vMarginPref =
+             if (landscape) prefs.keyVerticalMarginLandscape else prefs.keyVerticalMargin
+-        hMargin = if (def.margin) dp(hMarginPref.getValue()) else 0
+-        vMargin = if (def.margin) dp(vMarginPref.getValue()) else 0
++        hMargin = if (def.margin) PlimeSkin.px(ctx, def.skin.inset * hMarginPref.getValue()) else 0
++        vMargin = if (def.margin) PlimeSkin.px(ctx, def.skin.inset * vMarginPref.getValue()) else 0
+     }
+ 
+     private val cachedLocation = intArrayOf(0, 0)
+@@ -104,7 +108,7 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
+      * `AppearanceView` in the inner [ConstraintLayout], it can be smaller than its parent,
+      * and holds the [bounds] for popup.
+      */
+-    protected val appearanceView = constraintLayout {
++    val appearanceView = constraintLayout {
+         // sync any state from parent
+         isDuplicateParentStateEnabled = true
+     }
+@@ -124,7 +128,7 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
+                 Variant.Alternative -> theme.altKeyBackgroundColor
+                 Variant.Accent -> theme.accentKeyBackgroundColor
+             }
+-            val borderOrShadowWidth = dp(1)
++            val borderOrShadowWidth = PlimeSkin.px(context, PlimeSkin.KEY_LOWER_EDGE)
+             // background: key border
+             appearanceView.background = if (borderStroke) borderedKeyBackgroundDrawable(
+                 bkgColor, theme.keyShadowColor,
+@@ -145,6 +149,31 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
+         add(appearanceView, lParams(matchParent, matchParent))
+     }
+ 
++    private val hasKeyBackground = (bordered && def.border != Border.Off) || def.border == Border.On
++
++    /** PLIME: gives a key drawn with a border another background color (Enter's, by the text field's action) */
++    fun setKeyBackgroundColor(@ColorInt bkgColor: Int) {
++        if (!hasKeyBackground) return
++        val borderOrShadowWidth = PlimeSkin.px(context, PlimeSkin.KEY_LOWER_EDGE)
++        appearanceView.background = if (borderStroke) borderedKeyBackgroundDrawable(
++            bkgColor, theme.keyShadowColor, radius, borderOrShadowWidth, hMargin, vMargin
++        ) else shadowedKeyBackgroundDrawable(
++            bkgColor, theme.keyShadowColor, radius, borderOrShadowWidth, hMargin, vMargin
++        )
++    }
++
++    // PLIME: keys shrink while pressed, as the skin's do
++    private val pressAnimation = !AppPrefs.getInstance().advanced.disableAnimation.getValue()
++
++    override fun setPressed(pressed: Boolean) {
++        val changed = pressed != isPressed
++        super.setPressed(pressed)
++        if (!changed || !pressAnimation) return
++        val scale = if (pressed) 0.87f else 1f
++        appearanceView.animate().scaleX(scale).scaleY(scale)
++            .setDuration(if (pressed) 60L else 80L).start()
++    }
++
+     private fun setupPressHighlight(mask: Drawable? = null) {
+         appearanceView.foreground = if (rippled) {
+             RippleDrawable(
+@@ -184,7 +213,10 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
+     }
+ 
+     fun updateBounds() {
+-        val (x, y) = cachedLocation.also { appearanceView.getLocationInWindow(it) }
++        // PLIME: from the key itself, so that a key shrunk while pressed still gives its full bounds
++        val (x0, y0) = cachedLocation.also { getLocationInWindow(it) }
++        val x = x0 + appearanceView.left
++        val y = y0 + appearanceView.top
+         cachedBounds.set(x, y, x + appearanceView.width, y + appearanceView.height)
+         boundsValid = true
+     }
+@@ -209,7 +241,18 @@ abstract class KeyView(ctx: Context, val theme: Theme, val def: KeyDef.Appearanc
+         super.onLayout(changed, left, top, right, bottom)
+     }
+ 
++    /**
++     * PLIME: how far a label centered in the key moves so that its center is at ([fx], [fy]) of the key inside its
++     * margins, as the skin places labels
++     */
++    fun skinOffset(fx: Float, fy: Float, w: Int = width, h: Int = height) =
++        (fx - 0.5f) * (w - 2 * hMargin) to (fy - 0.5f) * (h - 2 * vMargin)
++
++    /** PLIME: moves the labels to where the skin has them, once the key's size is known */
++    open fun placeLabels(w: Int, h: Int) {}
++
+     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
++        placeLabels(w, h)
+         if (bordered) return
+         when (def.viewId) {
+             R.id.button_space -> {
+@@ -256,14 +299,16 @@ open class TextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.Text)
+         isFocusable = false
+         background = null
+         text = def.displayText
+-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, def.textSize)
++        // PLIME: the skin's text sizes, in its points
++        setTextSize(TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(ctx, def.textSize))
++        includeFontPadding = false
+         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
+         // keep original typeface, apply textStyle only
+         setTypeface(typeface, def.textStyle)
+         setTextColor(
+             when (def.variant) {
+                 Variant.Normal -> theme.keyTextColor
+-                Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
++                Variant.AltForeground, Variant.Alternative -> PlimeTheme.functionKeyColor(theme)
+                 Variant.Accent -> theme.accentKeyTextColor
+             }
+         )
+@@ -276,6 +321,25 @@ open class TextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.Text)
+             })
+         }
+     }
++
++    /** PLIME: where the labels go; [restyle] changes it, for a key that looks otherwise in English */
++    var labelSkin = def.skin
++        private set
++
++    /** PLIME: gives the key another place for its labels and another text size, in the skin's points */
++    fun restyle(skin: PlimeKeySkin, textSize: Float) {
++        labelSkin = skin
++        mainText.setTextSize(TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(context, textSize))
++        if (this is AltTextKeyView) altText.setTextSize(TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(context, skin.altSize))
++        if (width > 0) placeLabels(width, height)
++    }
++
++    override fun placeLabels(w: Int, h: Int) {
++        if (this is ImageTextKeyView) return
++        val (x, y) = skinOffset(labelSkin.centerX, labelSkin.centerY, w, h)
++        mainText.translationX = x
++        mainText.translationY = y
++    }
+ }
+ 
+ @SuppressLint("ViewConstructor")
+@@ -284,8 +348,9 @@ class AltTextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.AltText)
+     val altText = view(::AutoScaleTextView) {
+         isClickable = false
+         isFocusable = false
+-        // TODO hardcoded alt text size
+-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.666667f)
++        // PLIME: the skin's size for the small label
++        setTextSize(TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(ctx, def.skin.altSize))
++        includeFontPadding = false
+         setTypeface(typeface, Typeface.BOLD)
+         text = def.altText
+         textDirection = View.TEXT_DIRECTION_FIRST_STRONG_LTR
+@@ -324,6 +389,73 @@ class AltTextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.AltText)
+         }
+     }
+ 
++    private fun applyTopLeftAltTextPosition() {
++        mainText.updateLayoutParams<ConstraintLayout.LayoutParams> {
++            // reset
++            topMargin = 0
++            bottomToTop = unset
++            // set
++            topToTop = parentId
++            bottomToBottom = parentId
++        }
++        altText.visibility = View.VISIBLE
++        altText.setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
++        // PLIME: centered, then moved in placeLabels to the skin's place for it
++        altText.updateLayoutParams<ConstraintLayout.LayoutParams> {
++            topMargin = 0; bottomMargin = 0; leftMargin = 0; rightMargin = 0
++            topToTop = parentId; bottomToBottom = parentId
++            leftToLeft = parentId; rightToRight = parentId
++        }
++    }
++
++    /** PLIME: whether the two labels have changed places (the 中/英 key in English) */
++    private var swapped = false
++
++    private val mainColor = mainText.currentTextColor
++    private var altColor = altText.currentTextColor
++
++    /** PLIME: another color for the small label */
++    fun setAltColor(color: Int) {
++        altColor = color
++        (if (swapped) mainText else altText).setTextColor(color)
++    }
++
++    /** PLIME: the main and the small label change places and sizes, in 180 ms when [animate] */
++    fun swapLabels(swap: Boolean, animate: Boolean) {
++        if (swap == swapped) return
++        swapped = swap
++        mainText.setTextColor(if (swap) altColor else mainColor)
++        altText.setTextColor(if (swap) mainColor else altColor)
++        placeLabels(width, height, if (animate) 180L else 0L)
++    }
++
++    override fun placeLabels(w: Int, h: Int) = placeLabels(w, h, 0L)
++
++    private fun placeLabels(w: Int, h: Int, duration: Long) {
++        if (ThemeManager.prefs.punctuationPosition.getValue() != PunctuationPosition.TopLeft) {
++            super.placeLabels(w, h)
++            return
++        }
++        val skin = labelSkin
++        val main = skinOffset(skin.centerX, skin.centerY, w, h)
++        val alt = skinOffset(skin.altX, skin.altY, w, h)
++        val ratio = skin.altSize / (def as KeyDef.Appearance.Text).textSize
++        fun View.moveTo(p: Pair<Float, Float>, scale: Float) {
++            animate().cancel()
++            if (duration == 0L) {
++                translationX = p.first; translationY = p.second; scaleX = scale; scaleY = scale
++            } else animate().translationX(p.first).translationY(p.second).scaleX(scale).scaleY(scale)
++                .setDuration(duration).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
++        }
++        if (swapped) {
++            mainText.moveTo(alt, ratio)
++            altText.moveTo(main, 1f / ratio)
++        } else {
++            mainText.moveTo(main, 1f)
++            altText.moveTo(alt, 1f)
++        }
++    }
++
+     private fun applyBottomAltTextPosition() {
+         mainText.updateLayoutParams<ConstraintLayout.LayoutParams> {
+             // reset
+@@ -363,13 +495,15 @@ class AltTextKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.AltText)
+                 else -> applyBottomAltTextPosition()
+             }
+             PunctuationPosition.TopRight -> applyTopRightAltTextPosition()
++            PunctuationPosition.TopLeft -> applyTopLeftAltTextPosition()
+             PunctuationPosition.None -> applyNoAltTextPosition()
+         }
+     }
+ 
+     override fun onConfigurationChanged(newConfig: Configuration) {
+-        if (ThemeManager.prefs.punctuationPosition.getValue() == PunctuationPosition.TopRight) {
+-            return
++        when (ThemeManager.prefs.punctuationPosition.getValue()) {
++            PunctuationPosition.TopRight, PunctuationPosition.TopLeft -> return
++            else -> {}
+         }
+         applyLayout(newConfig.orientation)
+     }
+@@ -381,12 +515,20 @@ class ImageKeyView(ctx: Context, theme: Theme, def: KeyDef.Appearance.Image) :
+     val img = imageView { configure(theme, def.src, def.variant) }
+ 
+     init {
++        // PLIME: an icon of the skin's size where the key gives one
++        val size = if (def.skin.iconSize > 0f) PlimeSkin.px(ctx, def.skin.iconSize) else wrapContent
+         appearanceView.apply {
+-            add(img, lParams(wrapContent, wrapContent) {
++            add(img, lParams(size, size) {
+                 centerInParent()
+             })
+         }
+     }
++
++    override fun placeLabels(w: Int, h: Int) {
++        val (x, y) = skinOffset(def.skin.centerX, def.skin.centerY, w, h)
++        img.translationX = x
++        img.translationY = y
++    }
+ }
+ 
+ private fun ImageView.configure(theme: Theme, @DrawableRes src: Int, variant: Variant) = apply {
+@@ -395,7 +537,7 @@ private fun ImageView.configure(theme: Theme, @DrawableRes src: Int, variant: Va
+     imageTintList = ColorStateList.valueOf(
+         when (variant) {
+             Variant.Normal -> theme.keyTextColor
+-            Variant.AltForeground, Variant.Alternative -> theme.altKeyTextColor
++            Variant.AltForeground, Variant.Alternative -> PlimeTheme.functionKeyColor(theme)
+             Variant.Accent -> theme.accentKeyTextColor
+         }
+     )
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyboardWindow.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyboardWindow.kt
+index 26dcded0..ec2f8f13 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyboardWindow.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/KeyboardWindow.kt
+@@ -15,6 +15,7 @@ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.core.CapabilityFlags
+ import org.fcitx.fcitx5.android.core.InputMethodEntry
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
+ import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
+ import org.fcitx.fcitx5.android.input.broadcast.ReturnKeyDrawableComponent
+@@ -78,6 +79,9 @@ class KeyboardWindow : InputWindow.SimpleInputWindow<KeyboardWindow>(), Essentia
+ 
+     private val keyActionListener = KeyActionListener { it, source ->
+         if (it is KeyAction.LayoutSwitchAction) {
++            // PLIME: the number pad takes over from the pinyin being typed, whose first candidate goes in first
++            if (it.act == NumberKeyboard.Name && PlimeTheme.isPlime(theme))
++                commonKeyActionListener.listener.onKeyAction(KeyAction.PlimeCommitCandidateAction, source)
+             switchLayout(it.act)
+         } else {
+             commonKeyActionListener.listener.onKeyAction(it, source)
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/NumberKeyboard.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/NumberKeyboard.kt
+index 89dff000..97fa20e6 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/NumberKeyboard.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/NumberKeyboard.kt
+@@ -4,13 +4,23 @@
+  */
+ package org.fcitx.fcitx5.android.input.keyboard
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.annotation.SuppressLint
+ import android.content.Context
++import android.content.res.Configuration
++import android.graphics.drawable.StateListDrawable
++import android.util.TypedValue
++import android.view.Gravity
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
+ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.data.theme.Theme
++import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.input.picker.PickerWindow
+ import org.fcitx.fcitx5.android.input.popup.PopupAction
+-import splitties.views.imageResource
++import splitties.dimensions.dp
+ 
+ @SuppressLint("ViewConstructor")
+ class NumberKeyboard(
+@@ -21,46 +31,96 @@ class NumberKeyboard(
+     companion object {
+         const val Name = "Number"
+ 
++        // PLIME: the 仿搜狗 skin's numeric keyboard, a 3x3 pad with symbols on the left
++        private const val Side = 0.158f
++        private const val Pad = 0.228f
++
++        val Symbols = listOf("%", "-", "+", "×", "/", ",", "#", "?", ":", "_", "*")
++
+         val Layout: List<List<KeyDef>> = listOf(
+             listOf(
+-                NumPadKey("+", 0xffab, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+-                NumPadKey("1", 0xffb1, 30f, 0f),
+-                NumPadKey("2", 0xffb2, 30f, 0f),
+-                NumPadKey("3", 0xffb3, 30f, 0f),
+-                NumPadKey("/", 0xffaf, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
++                PlimeSpacerKey(Side),
++                plimeNumKey("1", 0xffb1, Pad),
++                plimeNumKey("2", 0xffb2, Pad),
++                plimeNumKey("3", 0xffb3, Pad),
++                NumPadKey("=", 0xffbd, 18f, Side, KeyDef.Appearance.Variant.Alternative),
+             ),
+             listOf(
+-                NumPadKey("-", 0xffad, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+-                NumPadKey("4", 0xffb4, 30f, 0f),
+-                NumPadKey("5", 0xffb5, 30f, 0f),
+-                NumPadKey("6", 0xffb6, 30f, 0f),
+-                MiniSpaceKey()
++                PlimeSpacerKey(Side),
++                plimeNumKey("4", 0xffb4, Pad),
++                plimeNumKey("5", 0xffb5, Pad),
++                plimeNumKey("6", 0xffb6, Pad),
++                NumPadKey(".", 0xffae, 20f, Side, KeyDef.Appearance.Variant.Alternative),
+             ),
+             listOf(
+-                NumPadKey("*", 0xffaa, 23f, 0.15f, KeyDef.Appearance.Variant.Alternative),
+-                NumPadKey("7", 0xffb7, 30f, 0f),
+-                NumPadKey("8", 0xffb8, 30f, 0f),
+-                NumPadKey("9", 0xffb9, 30f, 0f),
+-                BackspaceKey()
++                PlimeSpacerKey(Side),
++                plimeNumKey("7", 0xffb7, Pad),
++                plimeNumKey("8", 0xffb8, Pad),
++                plimeNumKey("9", 0xffb9, Pad),
++                plimeBackspaceKey(Side)
+             ),
+             listOf(
+-                LayoutSwitchKey("ABC", TextKeyboard.Name),
+-                NumPadKey(",", 0xffac, 23f, 0.1f, KeyDef.Appearance.Variant.Alternative),
+-                LayoutSwitchKey("!?#", PickerWindow.Key.Symbol.name, 0.13333f, KeyDef.Appearance.Variant.AltForeground),
+-                NumPadKey("0", 0xffb0, 30f, 0.23334f),
+-                NumPadKey("=", 0xffbd, 23f, 0.13333f, KeyDef.Appearance.Variant.AltForeground),
+-                NumPadKey(".", 0xffae, 23f, 0.1f, KeyDef.Appearance.Variant.Alternative),
+-                ReturnKey()
++                PlimeTextKey.back(TextKeyboard.Name, Side),
++                PlimeTextKey("#+=", KeyAction.LayoutSwitchAction(PickerWindow.Key.Symbol.name), Pad),
++                plimeNumKey("0", 0xffb0, Pad),
++                PlimeTextKey.space(Pad),
++                PlimeReturnKey(Side)
+             )
+         )
+     }
+ 
+     val backspace: ImageKeyView by lazy { findViewById(R.id.button_backspace) }
+-    val space: TextKeyView by lazy { findViewById(R.id.button_mini_space) }
+-    val `return`: ImageKeyView by lazy { findViewById(R.id.button_return) }
++    val `return`: TextKeyView by lazy { findViewById(R.id.button_return) }
++
++    // the column of symbols over the three spacers on the left
++    private val cellHeight = PlimeSkin.px(context, (PlimeSkin.KEYS - 6f) * 0.75f / 4f)
++
++    private val symbolList = ScrollView(context).apply {
++        isVerticalScrollBarEnabled = false
++        overScrollMode = OVER_SCROLL_NEVER
++        val prefs = ThemeManager.prefs
++        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
++        // PLIME: the skin's collection, 2 points inside its place, its cells a quarter of its height
++        val hMargin = PlimeSkin.px(context, 2f * (if (landscape) prefs.keyHorizontalMarginLandscape else prefs.keyHorizontalMargin).getValue())
++        val vMargin = PlimeSkin.px(context, 2f * (if (landscape) prefs.keyVerticalMarginLandscape else prefs.keyVerticalMargin).getValue())
++        val radius = PlimeSkin.pt(context, prefs.keyRadius.getValue().toFloat())
++        background = shadowedKeyBackgroundDrawable(
++            PlimeTheme.symbolColumnColor(theme), theme.keyShadowColor, radius,
++            PlimeSkin.px(context, PlimeSkin.KEY_LOWER_EDGE), hMargin, vMargin
++        )
++        setPadding(hMargin, vMargin, hMargin, vMargin)
++        clipToPadding = true
++        addView(LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            Symbols.forEach { symbol ->
++                addView(TextView(context).apply {
++                    text = symbol
++                    gravity = Gravity.CENTER
++                    setTextSize(TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(context, 18f))
++                    includeFontPadding = false
++                    setTextColor(PlimeTheme.symbolColumnTextColor(theme))
++                    background = StateListDrawable().apply {
++                        addState(intArrayOf(android.R.attr.state_pressed), radiusDrawable(radius, theme.keyBackgroundColor))
++                    }
++                    setOnClickListener { onAction(KeyAction.CommitAction(symbol)) }
++                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, cellHeight))
++            }
++        })
++    }
++
++    init {
++        // PLIME: the skin's insets around the number pad, 3 points above and below, 4 at the sides
++        setPadding(PlimeSkin.px(context, 4f), PlimeSkin.px(context, 3f), PlimeSkin.px(context, 4f), PlimeSkin.px(context, 3f))
++        addView(symbolList, LayoutParams(0, 0).apply {
++            topToTop = LayoutParams.PARENT_ID
++            leftToLeft = LayoutParams.PARENT_ID
++            matchConstraintPercentWidth = Side
++            matchConstraintPercentHeight = 0.75f
++        })
++    }
+ 
+     override fun onReturnDrawableUpdate(returnDrawable: Int) {
+-        `return`.img.imageResource = returnDrawable
++        PlimeReturnKey.update(`return`, theme, returnDrawable, newline = true)
+     }
+ 
+     @SuppressLint("MissingSuperCall")
+@@ -68,4 +128,4 @@ class NumberKeyboard(
+         // leave empty on purpose to disable popup in NumberKeyboard
+     }
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/TextKeyboard.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/TextKeyboard.kt
+index 368cf6cd..15f54a78 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/TextKeyboard.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/keyboard/TextKeyboard.kt
+@@ -6,8 +6,13 @@ package org.fcitx.fcitx5.android.input.keyboard
+ 
+ import android.annotation.SuppressLint
+ import android.content.Context
++import android.graphics.Typeface
++import android.util.TypedValue
+ import android.view.View
++import android.widget.TextView
+ import androidx.annotation.Keep
++import androidx.constraintlayout.widget.ConstraintLayout
++import androidx.core.view.updateLayoutParams
+ import androidx.core.view.allViews
+ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.core.InputMethodEntry
+@@ -15,8 +20,11 @@ import org.fcitx.fcitx5.android.core.KeyState
+ import org.fcitx.fcitx5.android.core.KeyStates
+ import org.fcitx.fcitx5.android.data.prefs.AppPrefs
+ import org.fcitx.fcitx5.android.data.prefs.ManagedPreference
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.input.popup.PopupAction
++import splitties.dimensions.dp
+ import splitties.views.imageResource
+ 
+ @SuppressLint("ViewConstructor")
+@@ -30,48 +38,48 @@ class TextKeyboard(
+     companion object {
+         const val Name = "Text"
+ 
++        // PLIME: the 仿搜狗 skin's layout and swipe symbols
+         val Layout: List<List<KeyDef>> = listOf(
+             listOf(
+-                AlphabetKey("Q", "1"),
+-                AlphabetKey("W", "2"),
+-                AlphabetKey("E", "3"),
+-                AlphabetKey("R", "4"),
+-                AlphabetKey("T", "5"),
+-                AlphabetKey("Y", "6"),
+-                AlphabetKey("U", "7"),
+-                AlphabetKey("I", "8"),
+-                AlphabetKey("O", "9"),
+-                AlphabetKey("P", "0")
++                PlimeLetterKey("Q", "1"),
++                PlimeLetterKey("W", "2"),
++                PlimeLetterKey("E", "3"),
++                PlimeLetterKey("R", "4"),
++                PlimeLetterKey("T", "5"),
++                PlimeLetterKey("Y", "6"),
++                PlimeLetterKey("U", "7"),
++                PlimeLetterKey("I", "8"),
++                PlimeLetterKey("O", "9"),
++                PlimeLetterKey("P", "0")
+             ),
+             listOf(
+-                AlphabetKey("A", "@"),
+-                AlphabetKey("S", "*"),
+-                AlphabetKey("D", "+"),
+-                AlphabetKey("F", "-"),
+-                AlphabetKey("G", "="),
+-                AlphabetKey("H", "/"),
+-                AlphabetKey("J", "#"),
+-                AlphabetKey("K", "("),
+-                AlphabetKey("L", ")")
++                PlimeLetterKey("A", "~"),
++                PlimeLetterKey("S", "/"),
++                PlimeLetterKey("D", ":"),
++                PlimeLetterKey("F", ";"),
++                PlimeLetterKey("G", "("),
++                PlimeLetterKey("H", ")"),
++                PlimeLetterKey("J", "@"),
++                PlimeLetterKey("K", "\"", "“"),
++                PlimeLetterKey("L", "\"", "”")
+             ),
+             listOf(
+-                CapsKey(),
+-                AlphabetKey("Z", "'"),
+-                AlphabetKey("X", ":"),
+-                AlphabetKey("C", "\""),
+-                AlphabetKey("V", "?"),
+-                AlphabetKey("B", "!"),
+-                AlphabetKey("N", "~"),
+-                AlphabetKey("M", "\\"),
+-                BackspaceKey()
++                plimeCapsKey(),
++                PlimeLetterKey("Z", "-"),
++                PlimeLetterKey("X", "_"),
++                PlimeLetterKey("C", "#"),
++                PlimeLetterKey("V", "?"),
++                PlimeLetterKey("B", "!"),
++                PlimeLetterKey("N", ","),
++                PlimeLetterKey("M", "*"),
++                plimeBackspaceKey()
+             ),
+             listOf(
+-                LayoutSwitchKey("?123", ""),
+-                CommaKey(0.1f, KeyDef.Appearance.Variant.Alternative),
+-                LanguageKey(),
++                PlimeTextKey("123", KeyAction.LayoutSwitchAction(NumberKeyboard.Name), 0.18f),
++                PlimePeriodKey(),
+                 SpaceKey(),
+-                SymbolKey(".", 0.1f, KeyDef.Appearance.Variant.Alternative),
+-                ReturnKey()
++                PlimeLanguageKey(),
++                PlimeReturnKey(0.18f)
+             )
+         )
+     }
+@@ -79,9 +87,23 @@ class TextKeyboard(
+     val caps: ImageKeyView by lazy { findViewById(R.id.button_caps) }
+     val backspace: ImageKeyView by lazy { findViewById(R.id.button_backspace) }
+     val quickphrase: ImageKeyView by lazy { findViewById(R.id.button_quickphrase) }
+-    val lang: ImageKeyView by lazy { findViewById(R.id.button_lang) }
++    val lang: AltTextKeyView by lazy { findViewById(R.id.button_lang) }
+     val space: TextKeyView by lazy { findViewById(R.id.button_space) }
+-    val `return`: ImageKeyView by lazy { findViewById(R.id.button_return) }
++    val `return`: TextKeyView by lazy { findViewById(R.id.button_return) }
++    private val period: AltTextKeyView by lazy { findViewById(R.id.button_plime_period) }
++
++    // PLIME: the schema's name, small at the top left of the space bar
++    private val spaceLabel by lazy {
++        TextView(context).apply {
++            id = R.id.button_plime_space_label
++            isClickable = false
++            isFocusable = false
++            setTextSize(TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(context, 8f))
++            includeFontPadding = false
++            setTextColor(theme.altKeyTextColor)
++            isSingleLine = true
++        }
++    }
+ 
+     private val showLangSwitchKey = AppPrefs.getInstance().keyboard.showLangSwitchKey
+ 
+@@ -93,6 +115,29 @@ class TextKeyboard(
+     private val keepLettersUppercase by AppPrefs.getInstance().keyboard.keepLettersUppercase
+ 
+     init {
++        // PLIME: the schema's name at 8 points, centered at (0.17, 0.2) of the space bar, as the skin places it
++        space.appearanceView.addView(spaceLabel, ConstraintLayout.LayoutParams(
++            ConstraintLayout.LayoutParams.WRAP_CONTENT, ConstraintLayout.LayoutParams.WRAP_CONTENT
++        ).apply {
++            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
++            bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
++            leftToLeft = ConstraintLayout.LayoutParams.PARENT_ID
++            rightToRight = ConstraintLayout.LayoutParams.PARENT_ID
++        })
++        space.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
++            val (x, y) = space.skinOffset(0.17f, 0.2f, r - l, b - t)
++            // the label's own width moves its center; keep the center where the skin has it
++            spaceLabel.translationX = x
++            spaceLabel.translationY = y
++        }
++        // PLIME: ， above 。, both in the letters' color, as the skin draws them; KeyView places them
++        period.altText.apply {
++            setTextColor(theme.keyTextColor)
++            setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
++        }
++        // PLIME: the 中/英 key's small label black at 60% in light, which reads on the violet key where the skin's
++        // #838383 hardly does; as on PLIME's iOS keyboard
++        if (theme.name == PlimeTheme.Light.name) lang.setAltColor(0x99000000.toInt())
+         updateLangSwitchKey(showLangSwitchKey.getValue())
+         showLangSwitchKey.registerOnChangeListener(showLangSwitchKeyListener)
+     }
+@@ -155,8 +200,47 @@ class TextKeyboard(
+         updateAlphabetKeys()
+     }
+ 
++    private var returnDrawable = 0
++
+     override fun onReturnDrawableUpdate(returnDrawable: Int) {
+-        `return`.img.imageResource = returnDrawable
++        this.returnDrawable = returnDrawable
++        PlimeReturnKey.update(`return`, theme, returnDrawable, latin = latin)
++    }
++
++    /** PLIME: whether Rime types English, which the skin's English keyboard shows */
++    private var latin = false
++
++    private val letterKeys: List<AltTextKeyView> by lazy {
++        textKeys.filterIsInstance<AltTextKeyView>().filter {
++            (it.def as KeyDef.Appearance.AltText).displayText.let { c -> c.length == 1 && c[0] in 'A'..'Z' }
++        }
++    }
++
++    /** PLIME: the skin's English keyboard: 22-point letters with their small symbols placed for it, , above . on the
++     * period key, and Enter in English; back to the Chinese one otherwise */
++    private fun updateLatinLook() {
++        letterKeys.forEach {
++            val c = (it.def as KeyDef.Appearance.AltText).displayText[0].lowercaseChar()
++            if (latin) it.restyle(
++                it.def.skin.copy(centerY = 0.48f, altX = if (c in "azxcnm") 0.35f else if (c in "vb") 0.4f else 0.25f),
++                22f
++            ) else it.restyle(it.def.skin, (it.def as KeyDef.Appearance.Text).textSize)
++        }
++        updatePeriodKey()
++        PlimeReturnKey.update(`return`, theme, returnDrawable, latin = latin)
++    }
++
++    private fun updatePeriodKey() {
++        val def = period.def as KeyDef.Appearance.AltText
++        if (latin) {
++            period.mainText.text = "."
++            period.altText.text = ","
++            period.restyle(PlimeKeySkin(centerX = 0.5f, centerY = 0.54f, altSize = 18f, altX = 0.5f, altY = 0.34f), 18f)
++        } else {
++            period.mainText.text = def.displayText
++            period.altText.text = transformPunctuation(def.altText)
++            period.restyle(def.skin, def.textSize)
++        }
+     }
+ 
+     override fun onPunctuationUpdate(mapping: Map<String, String>) {
+@@ -164,10 +248,18 @@ class TextKeyboard(
+         updatePunctuationKeys()
+     }
+ 
++    private val animations = !AppPrefs.getInstance().advanced.disableAnimation.getValue()
++
+     override fun onInputMethodUpdate(ime: InputMethodEntry) {
+-        space.mainText.text = buildString {
+-            append(ime.displayName)
+-            ime.subMode.run { label.ifEmpty { name.ifEmpty { null } } }?.let { append(" ($it)") }
++        space.mainText.text = ""
++        // PLIME: in English the space bar keeps the schema's name, and 英 takes 中's place on the 中/英 key
++        val latin = ime.subMode.icon == "fcitx_rime_latin"
++        if (!latin || spaceLabel.text.isNullOrEmpty())
++            spaceLabel.text = ime.subMode.run { name.ifEmpty { label } }.ifEmpty { ime.displayName }
++        lang.swapLabels(latin, animate = animations && isShown)
++        if (latin != this.latin) {
++            this.latin = latin
++            updateLatinLook()
+         }
+         if (capsState != CapsState.None) {
+             switchCapsState()
+@@ -245,6 +337,7 @@ class TextKeyboard(
+ 
+     private fun updatePunctuationKeys() {
+         textKeys.forEach {
++            if (it === period) return@forEach updatePeriodKey()
+             if (it is AltTextKeyView) {
+                 it.def as KeyDef.Appearance.AltText
+                 it.altText.text = transformPunctuation(it.def.altText)
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerLayout.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerLayout.kt
+index 248fbb13..50ee2252 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerLayout.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerLayout.kt
+@@ -4,22 +4,34 @@
+  */
+ package org.fcitx.fcitx5.android.input.picker
+ 
++import org.fcitx.fcitx5.android.input.keyboard.skin
++import org.fcitx.fcitx5.android.input.keyboard.PlimeKeySkin
++import org.fcitx.fcitx5.android.input.keyboard.plimeBackspaceKey
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.annotation.SuppressLint
+ import android.content.Context
++import android.content.res.Configuration
++import android.widget.FrameLayout
+ import androidx.constraintlayout.widget.ConstraintLayout
+ import androidx.viewpager2.widget.ViewPager2
+ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.data.theme.Theme
++import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.input.keyboard.*
+ import splitties.dimensions.dp
+ import splitties.views.dsl.constraintlayout.above
+ import splitties.views.dsl.constraintlayout.below
++import splitties.views.dsl.constraintlayout.leftOfParent
++import splitties.views.dsl.constraintlayout.leftToRightOf
++import splitties.views.dsl.constraintlayout.rightOfParent
+ import splitties.views.dsl.constraintlayout.bottomOfParent
+ import splitties.views.dsl.constraintlayout.centerHorizontally
+ import splitties.views.dsl.constraintlayout.lParams
+ import splitties.views.dsl.constraintlayout.matchConstraints
+ import splitties.views.dsl.constraintlayout.topOfParent
+ import splitties.views.dsl.core.add
++import splitties.views.dsl.core.matchParent
+ import splitties.views.dsl.core.view
+ import splitties.views.imageResource
+ 
+@@ -27,61 +39,91 @@ import splitties.views.imageResource
+ class PickerLayout(context: Context, theme: Theme, switchKey: KeyDef) :
+     ConstraintLayout(context) {
+ 
+-    class Keyboard(context: Context, theme: Theme, switchKey: KeyDef) : BaseKeyboard(
++    // PLIME: the 仿搜狗 skin's row: back, page up, page down, lock, backspace
++    class Keyboard(context: Context, theme: Theme) : BaseKeyboard(
+         context, theme, listOf(
+             listOf(
+-                LayoutSwitchKey("ABC", TextKeyboard.Name),
+-                PunctuationKey(","),
+-                switchKey,
+-                SpaceKey(),
+-                PunctuationKey("."),
+-                ReturnKey()
++                // the skin's widths: 87/375 for the page and lock keys, 60/375 for backspace, the rest for back
++                PlimeTextKey.back(TextKeyboard.Name, 54f / 375),
++                PlimeImageKey(R.drawable.ic_baseline_expand_less_24, KeyAction.LayoutSwitchAction(PageUp), 87f / 375),
++                PlimeImageKey(R.drawable.ic_baseline_expand_more_24, KeyAction.LayoutSwitchAction(PageDown), 87f / 375),
++                PlimeImageKey(
++                    R.drawable.ic_plime_lock_open, KeyAction.LayoutSwitchAction(Lock), 87f / 375, R.id.button_plime_lock
++                ).skin(PlimeKeySkin(iconSize = 15.5f)),
++                plimeBackspaceKey(60f / 375)
+             )
+         )
+     ) {
++        companion object {
++            const val PageUp = "PageUp"
++            const val PageDown = "PageDown"
++            const val Lock = "Lock"
++        }
+ 
+-        class PunctuationKey(val symbol: String) : KeyDef(
+-            Appearance.Text(
+-                displayText = symbol,
+-                textSize = 23f,
+-                percentWidth = 0.1f,
+-                variant = Appearance.Variant.Alternative
+-            ),
+-            setOf(
+-                Behavior.Press(KeyAction.FcitxKeyAction(symbol))
+-            )
+-        )
+-
+-        val `return`: ImageKeyView by lazy { findViewById(R.id.button_return) }
++        val lock: ImageKeyView by lazy { findViewById(R.id.button_plime_lock) }
+ 
+-        override fun onReturnDrawableUpdate(returnDrawable: Int) {
+-            `return`.img.imageResource = returnDrawable
++        fun showLock(locked: Boolean) {
++            lock.img.imageResource = if (locked) R.drawable.ic_plime_lock else R.drawable.ic_plime_lock_open
+         }
+     }
+ 
+-    val embeddedKeyboard = Keyboard(context, theme, switchKey)
++    val embeddedKeyboard = Keyboard(context, theme)
++
++    private val prefs = ThemeManager.prefs
++    private val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
++    // PLIME: the skin's collections, 2 points inside their place, in its points
++    private val hMargin = PlimeSkin.px(context, 2f * (if (landscape) prefs.keyHorizontalMarginLandscape else prefs.keyHorizontalMargin).getValue())
++    private val vMargin = PlimeSkin.px(context, 2f * (if (landscape) prefs.keyVerticalMarginLandscape else prefs.keyVerticalMargin).getValue())
++    private val radius = PlimeSkin.pt(context, prefs.keyRadius.getValue().toFloat())
++    private val edge = PlimeSkin.px(context, PlimeSkin.KEY_LOWER_EDGE)
+ 
+-    val pager = view(::ViewPager2) { }
++    val pager = view(::ViewPager2) {
++        orientation = ViewPager2.ORIENTATION_VERTICAL
++    }
++
++    // the categories on the left, on the function keys' color; the symbols on the right, on the keys' color
++    val tabsUi = PlimePickerTabsUi(context, theme, radius)
++
++    private val tabsPanel = FrameLayout(context).apply {
++        background = shadowedKeyBackgroundDrawable(
++            PlimeTheme.symbolColumnColor(theme), theme.keyShadowColor, radius, edge, hMargin, vMargin
++        )
++        setPadding(hMargin, vMargin, hMargin, vMargin)
++        addView(tabsUi.root, FrameLayout.LayoutParams(matchParent, matchParent))
++    }
+ 
+-    val tabsUi = PickerTabsUi(context, theme)
++    private val pagerPanel = FrameLayout(context).apply {
++        background = shadowedKeyBackgroundDrawable(
++            theme.keyBackgroundColor, theme.keyShadowColor, radius, edge, hMargin, vMargin
++        )
++        // and the skin's 4 points inside the symbols' collection
++        val inner = PlimeSkin.px(context, 4f)
++        setPadding(hMargin + inner, vMargin + inner, hMargin + inner, vMargin + inner)
++        addView(pager, FrameLayout.LayoutParams(matchParent, matchParent))
++    }
+ 
+     val paginationUi = PickerPaginationUi(context, theme)
+ 
+     init {
+-        add(pager, lParams {
++        // PLIME: the skin's insets around the page, 3 points above and below, 4 at the sides
++        setPadding(PlimeSkin.px(context, 4f), PlimeSkin.px(context, 3f), PlimeSkin.px(context, 4f), PlimeSkin.px(context, 3f))
++        add(tabsPanel, lParams {
+             topOfParent()
+-            centerHorizontally()
++            leftOfParent()
++            above(embeddedKeyboard)
++            matchConstraintPercentWidth = 56f / 375
++        })
++        add(pagerPanel, lParams {
++            topOfParent()
++            leftToRightOf(tabsPanel)
++            rightOfParent()
+             above(embeddedKeyboard)
+         })
+         add(embeddedKeyboard, lParams {
+-            below(pager)
++            below(pagerPanel)
+             centerHorizontally()
+             bottomOfParent()
+-            matchConstraintPercentHeight = 0.25f
+-        })
+-        add(paginationUi.root, lParams(matchConstraints, dp(2)) {
+-            centerHorizontally()
+-            below(pager, dp(-1))
++            matchConstraintPercentHeight = 54f / 281
+         })
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPageUi.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPageUi.kt
+index b1a0f3e6..c9c72cc9 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPageUi.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPageUi.kt
+@@ -4,6 +4,8 @@
+  */
+ package org.fcitx.fcitx5.android.input.picker
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import android.content.Context
+ import android.view.View
+ import android.view.ViewGroup
+@@ -61,11 +63,11 @@ class PickerPageUi(
+         val autoScale: Boolean,
+         val showBackspace: Boolean
+     ) {
+-        // symbol: 10/10/8, backspace on bottom right
+-        High(28, 10, 3, 19f, false, true),
++        // symbol, PLIME: the skin's 5 columns of 16-point symbols, 4 rows a page, backspace in the bottom row
++        High(20, 5, 4, 16f, true, false),
+ 
+-        // emoji: 7/7/6, backspace on bottom right
+-        Medium(20, 7, 3, 23.7f, false, true),
++        // emoji: 6/6/6 (PLIME: backspace is in the bottom row)
++        Medium(18, 6, 3, 23.7f, false, false),
+ 
+         // emoticon: 4/4/4, no backspace
+         Low(12, 4, 3, 19f, true, false)
+@@ -94,6 +96,28 @@ class PickerPageUi(
+         }
+     }
+ 
++    // PLIME: 全 above and right of a full-width symbol, as the skin's symbols page shows it
++    private val fullMarks = if (PlimeTheme.isPlime(theme)) keyViews.map { keyView ->
++        android.widget.TextView(ctx).apply {
++            text = "全"
++            setTextColor(theme.keyTextColor)
++            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(ctx, 12f))
++            includeFontPadding = false
++            translationX = PlimeSkin.pt(ctx, 12f)
++            translationY = -PlimeSkin.pt(ctx, 12.7f)
++            visibility = android.view.View.GONE
++            keyView.addView(this, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
++        }
++    } else emptyList()
++
++    /** PLIME: marks with 全 the symbols of this page that [full] holds */
++    fun setFullMarks(items: List<String>, full: Set<String>) {
++        fullMarks.forEachIndexed { i, mark ->
++            mark.visibility =
++                if (i < items.size && items[i] in full) android.view.View.VISIBLE else android.view.View.GONE
++        }
++    }
++
+     private val backspaceAppearance = Appearance.Image(
+         src = R.drawable.ic_baseline_backspace_24,
+         variant = Variant.Alternative,
+@@ -170,6 +194,21 @@ class PickerPageUi(
+             }
+         }
+         layoutParams = ViewGroup.LayoutParams(matchParent, matchParent)
++        // PLIME: a hairline under each row of symbols, as the skin draws them
++        if (density == Density.High && PlimeTheme.isPlime(theme)) foreground = object : android.graphics.drawable.Drawable() {
++            private val paint = android.graphics.Paint().apply { color = if (theme.isDark) 0x40000000 else 0x1f000000 }
++            override fun draw(canvas: android.graphics.Canvas) {
++                val b = bounds
++                for (r in 1 until rowCount) {
++                    val y = (b.top + b.height() * r / rowCount).toFloat()
++                    canvas.drawRect(b.left.toFloat(), y - 1f, b.right.toFloat(), y, paint)
++                }
++            }
++            override fun setAlpha(alpha: Int) {}
++            override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
++            @Deprecated("Deprecated in Java")
++            override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
++        }
+     }
+ 
+     fun setItems(items: List<String>) {
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPagesAdapter.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPagesAdapter.kt
+index 2966da4b..3f7dae1e 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPagesAdapter.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerPagesAdapter.kt
+@@ -102,12 +102,20 @@ class PickerPagesAdapter(
+     }
+ 
+     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+-        if (position == 0) {
++        val plime = rawData === PlimeSymbols.Categories
++        val items = if (position == 0) {
+             // RecentlyUsed content should be displayed as-is, without popups
+-            holder.ui.setItems(recentlyUsed.items)
++            // PLIME: the skin's 常用 symbols after the recently used ones
++            (if (plime) (recentlyUsed.items + PlimeSymbols.Frequent).distinct().take(density.pageSize)
++            else recentlyUsed.items).also { holder.ui.setItems(it) }
+         } else {
+-            holder.ui.setItems(pages[position], policy)
++            pages[position].also { holder.ui.setItems(it, policy) }
+         }
++        if (plime) holder.ui.setFullMarks(
++            items,
++            if (position == 0 || categories[getCategoryIndexOfPage(position)].first in PlimeSymbols.Marked)
++                PlimeSymbols.Full else emptySet()
++        )
+     }
+ 
+     override fun onViewAttachedToWindow(holder: ViewHolder) {
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindow.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindow.kt
+index 20ccfba2..008de04f 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindow.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindow.kt
+@@ -4,9 +4,14 @@
+  */
+ package org.fcitx.fcitx5.android.input.picker
+ 
++import androidx.core.view.updateLayoutParams
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
++import org.fcitx.fcitx5.android.input.bar.KawaiiBarComponent
+ import androidx.core.content.ContextCompat
+ import androidx.transition.Transition
+ import androidx.viewpager2.widget.ViewPager2
++import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.input.broadcast.ReturnKeyDrawableComponent
+ import org.fcitx.fcitx5.android.input.dependency.theme
+@@ -44,6 +49,7 @@ class PickerWindow(
+     private val commonKeyActionListener: CommonKeyActionListener by manager.must()
+     private val popup: PopupComponent by manager.must()
+     private val returnKeyDrawable: ReturnKeyDrawableComponent by manager.must()
++    private val kawaiiBar: KawaiiBarComponent by manager.must()
+ 
+     private val keyBorder by ThemeManager.prefs.keyBorder
+ 
+@@ -56,6 +62,15 @@ class PickerWindow(
+ 
+     private val keyActionListener = KeyActionListener { it, source ->
+         when (it) {
++            // PLIME: the bottom row's page and lock keys
++            is KeyAction.LayoutSwitchAction if it.act == PickerLayout.Keyboard.PageUp ->
++                pickerLayout.pager.currentItem -= 1
++            is KeyAction.LayoutSwitchAction if it.act == PickerLayout.Keyboard.PageDown ->
++                pickerLayout.pager.currentItem += 1
++            is KeyAction.LayoutSwitchAction if it.act == PickerLayout.Keyboard.Lock -> {
++                locked = !locked
++                pickerLayout.embeddedKeyboard.showLock(locked)
++            }
+             is KeyAction.LayoutSwitchAction -> {
+                 // Switch to NumberKeyboard before attaching KeyboardWindow
+                 (windowManager.getEssentialWindow(KeyboardWindow) as KeyboardWindow)
+@@ -78,6 +93,10 @@ class PickerWindow(
+                     pickerPagesAdapter.insertRecent(it.text)
+                 }
+                 commonKeyActionListener.listener.onKeyAction(it, source)
++                // PLIME: unless locked, back to the keyboard once a symbol is typed
++                if (it is KeyAction.CommitAction && !locked) {
++                    windowManager.attachWindow(KeyboardWindow)
++                }
+             }
+         }
+     }
+@@ -118,11 +137,13 @@ class PickerWindow(
+         pager.apply {
+             adapter = pickerPagesAdapter
+             // show first symbol category by default, rather than recently used
+-            val range = pickerPagesAdapter.getRangeOfCategoryIndex(1)
++            // PLIME: the skin's symbols open on 常用, the recently used ones
++            val first = if (data === PlimeSymbols.Categories) 0 else 1
++            val range = pickerPagesAdapter.getRangeOfCategoryIndex(first)
+             setCurrentItem(range.first, false)
+             // update initial tab and page manually to avoid
+             // "Adding or removing callbacks during dispatch to callbacks"
+-            tabsUi.activateTab(1)
++            tabsUi.activateTab(first)
+             paginationUi.updatePageCount(range.run { last - first + 1 })
+             registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                 override fun onPageScrolled(
+@@ -143,20 +164,48 @@ class PickerWindow(
+         }
+     }
+ 
+-    override fun onCreateBarExtension() = pickerLayout.tabsUi.root
++    // PLIME: the categories are on the left, the bar shows the picker's name
++    override val title: String
++        get() = context.getString(
++            when (key) {
++                Key.Symbol -> R.string.plime_picker_symbol
++                Key.Emoji -> R.string.plime_picker_emoji
++                Key.Emoticon -> R.string.plime_picker_emoticon
++            }
++        )
++
++    companion object {
++        /** the lock of the bottom row: stay in the picker after typing a symbol */
++        private var locked = false
++    }
+ 
+     override fun onAttached() {
+         pickerLayout.embeddedKeyboard.also {
+             pickerPagesAdapter.refreshIfNeeded()
+-            it.onReturnDrawableUpdate(returnKeyDrawable.resourceId)
++            it.showLock(locked)
+             it.keyActionListener = keyActionListener
+         }
++        coverBar(true)
++    }
++
++    /**
++     * PLIME: the skin's symbol and emoji pages take the bar's place too, 255 points in all: the bar goes, and the
++     * window grows by its height less the one point the page is shorter than bar and keys together
++     */
++    private fun coverBar(cover: Boolean) {
++        if (!PlimeTheme.isPlime(theme)) return
++        val bar = kawaiiBar.view
++        if (cover == (bar.visibility == android.view.View.GONE)) return
++        val delta = KawaiiBarComponent.heightPx(context) - PlimeSkin.px(context, 1f)
++        bar.visibility = if (cover) android.view.View.GONE else android.view.View.VISIBLE
++        windowManager.view.updateLayoutParams { height += if (cover) delta else -delta }
+     }
+ 
+     override fun onDetached() {
+         popup.dismissAll()
+         pickerLayout.embeddedKeyboard.keyActionListener = null
++        coverBar(false)
+     }
+ 
+-    override val showTitle = false
++    override val showTitle = true
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindowPreset.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindowPreset.kt
+index 61067dd9..dbd3b79a 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindowPreset.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/picker/PickerWindowPreset.kt
+@@ -12,9 +12,10 @@ import org.fcitx.fcitx5.android.input.keyboard.TextPickerSwitchKey
+ 
+ fun symbolPicker(): PickerWindow = PickerWindow(
+     key = PickerWindow.Key.Symbol,
+-    data = PickerData.Symbol,
++    data = PlimeSymbols.Categories,
+     density = PickerPageUi.Density.High,
+-    switchKey = ImageLayoutSwitchKey(R.drawable.ic_number_pad, NumberKeyboard.Name)
++    switchKey = ImageLayoutSwitchKey(R.drawable.ic_number_pad, NumberKeyboard.Name),
++    followKeyBorder = false
+ )
+ 
+ fun emojiPicker(): PickerWindow = PickerWindow(
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditComponent.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditComponent.kt
+index 0f2c4a59..bb79b2a1 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditComponent.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditComponent.kt
+@@ -4,8 +4,10 @@
+  */
+ package org.fcitx.fcitx5.android.input.preedit
+ 
++import org.fcitx.fcitx5.android.data.theme.PlimeSkin
+ import android.view.View
+ import org.fcitx.fcitx5.android.core.FcitxEvent
++import org.fcitx.fcitx5.android.data.theme.PlimeTheme
+ import org.fcitx.fcitx5.android.data.theme.Theme
+ import org.fcitx.fcitx5.android.data.theme.ThemeManager
+ import org.fcitx.fcitx5.android.input.broadcast.InputBroadcastReceiver
+@@ -18,6 +20,7 @@ import org.mechdancer.dependency.manager.managedHandler
+ import splitties.dimensions.dp
+ import splitties.views.backgroundColor
+ import splitties.views.horizontalPadding
++import splitties.views.verticalPadding
+ 
+ class PreeditComponent : UniqueComponent<PreeditComponent>(), Dependent, InputBroadcastReceiver,
+     ManagedHandler by managedHandler() {
+@@ -29,12 +32,25 @@ class PreeditComponent : UniqueComponent<PreeditComponent>(), Dependent, InputBr
+         val keyBorder = ThemeManager.prefs.keyBorder.getValue()
+         val bkgColor =
+             if (!keyBorder && theme is Theme.Builtin) theme.barColor else theme.backgroundColor
++        // PLIME: under PLIME's themes, a strip of the keyboard's color across the whole width, as the skin has it
++        val plime = PlimeTheme.isPlime(theme)
+         PreeditUi(context, theme, setupTextView = {
+-            backgroundColor = bkgColor
+-            horizontalPadding = dp(8)
+-        }).apply {
++            if (plime) {
++                // PLIME: the skin's strip, 22 points tall, the text 8 points from the left and 2 below the top; 12-point text,
++                // the size 元书 draws (the skin asks for 16)
++                backgroundColor = theme.backgroundColor
++                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, PlimeSkin.pt(context, 12f))
++                includeFontPadding = false
++                gravity = android.view.Gravity.CENTER_VERTICAL
++                setPadding(PlimeSkin.px(context, 8f), PlimeSkin.px(context, 2f), PlimeSkin.px(context, 8f), 0)
++                height = PlimeSkin.px(context, PlimeSkin.PREEDIT)
++            } else {
++                backgroundColor = bkgColor
++                horizontalPadding = dp(8)
++            }
++        }, fullWidth = plime, caret = if (plime) "‸" else null).apply {
+             // TODO make it customizable
+-            root.alpha = 0.8f
++            root.alpha = if (plime) 1f else 0.8f
+             root.visibility = View.INVISIBLE
+         }
+     }
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditUi.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditUi.kt
+index 7c7a8b47..854b01f1 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditUi.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/preedit/PreeditUi.kt
+@@ -21,13 +21,18 @@ import splitties.dimensions.dp
+ import splitties.views.dsl.core.Ui
+ import splitties.views.dsl.core.add
+ import splitties.views.dsl.core.lParams
++import splitties.views.dsl.core.matchParent
++import splitties.views.dsl.core.wrapContent
+ import splitties.views.dsl.core.textView
+ import splitties.views.dsl.core.verticalLayout
+ 
+ open class PreeditUi(
+     override val ctx: Context,
+     private val theme: Theme,
+-    private val setupTextView: (TextView.() -> Unit)? = null
++    private val setupTextView: (TextView.() -> Unit)? = null,
++    private val fullWidth: Boolean = false,
++    /** PLIME: the cursor drawn as this text, also at the end, as the skin shows it */
++    private val caret: String? = null
+ ) : Ui {
+ 
+     class CursorSpan(ctx: Context, @ColorInt color: Int, metrics: Paint.FontMetricsInt) :
+@@ -58,8 +63,8 @@ open class PreeditUi(
+         private set
+ 
+     override val root: View = verticalLayout {
+-        add(upView, lParams())
+-        add(downView, lParams())
++        add(upView, lParams(if (fullWidth) matchParent else wrapContent))
++        add(downView, lParams(if (fullWidth) matchParent else wrapContent))
+     }
+ 
+     private fun updateTextView(view: TextView, str: CharSequence, visible: Boolean) {
+@@ -93,7 +98,11 @@ open class PreeditUi(
+             updateTextView(downView, "", false)
+             return
+         }
+-        val upStringWithCursor = if (upCursor < 0 || upCursor == upString.length) {
++        val upStringWithCursor = if (caret != null && upCursor >= 0) buildSpannedString {
++            append(upString, 0, upCursor)
++            append(caret)
++            append(upString, upCursor, upString.length)
++        } else if (upCursor < 0 || upCursor == upString.length) {
+             upString
+         } else buildSpannedString {
+             if (upCursor > 0) append(upString, 0, upCursor)
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntry.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntry.kt
+index 464cde9a..dd1ae6a7 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntry.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntry.kt
+@@ -7,12 +7,15 @@ package org.fcitx.fcitx5.android.input.status
+ import androidx.annotation.DrawableRes
+ import org.fcitx.fcitx5.android.R
+ import org.fcitx.fcitx5.android.core.Action
++import org.fcitx.fcitx5.android.utils.appContext
+ 
+ sealed class StatusAreaEntry(
+     val label: String,
+     @DrawableRes
+     val icon: Int,
+-    val active: Boolean
++    val active: Boolean,
++    // PLIME: shown in the circle in place of the label's first character
++    val iconText: String? = null
+ ) {
+     class Android(label: String, icon: Int, val type: Type) :
+         StatusAreaEntry(label, icon, false) {
+@@ -24,8 +27,8 @@ sealed class StatusAreaEntry(
+         }
+     }
+ 
+-    class Fcitx(val action: Action, label: String, icon: Int, active: Boolean) :
+-        StatusAreaEntry(label, icon, active)
++    class Fcitx(val action: Action, label: String, icon: Int, active: Boolean, iconText: String? = null) :
++        StatusAreaEntry(label, icon, active, iconText)
+ 
+     companion object {
+         private fun drawableFromIconName(icon: String) = when (icon) {
+@@ -55,8 +58,22 @@ sealed class StatusAreaEntry(
+             }
+         }
+ 
++        // PLIME: Rime's switches named as PLIME Web names them, with their state ("简 → 繁" is the state 简) as the icon
++        private val rimeSwitchNames = mapOf(
++            "ascii_mode" to R.string.plime_switch_ascii_mode,
++            "ascii_punct" to R.string.plime_switch_ascii_punct,
++            "traditionalization" to R.string.plime_switch_traditionalization,
++            "emoji" to R.string.plime_switch_emoji,
++            "full_shape" to R.string.plime_switch_full_shape
++        )
++
+         fun fromAction(it: Action): Fcitx {
+             val active = it.icon.endsWith("-active") || it.isChecked
++            if (it.name.startsWith("fcitx-rime-") && it.shortText.contains(" → ")) {
++                rimeSwitchNames.entries.firstOrNull { (option, _) -> it.name.endsWith("-$option") }?.let { (_, name) ->
++                    return Fcitx(it, appContext.getString(name), 0, active, it.shortText.substringBefore(" → "))
++                }
++            }
+             return Fcitx(it, it.shortText, drawableFromIconName(it.icon), active)
+         }
+     }
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntryUi.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntryUi.kt
+index 2c0bd71d..118dedd6 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntryUi.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/status/StatusAreaEntryUi.kt
+@@ -104,7 +104,7 @@ class StatusAreaEntryUi(override val ctx: Context, private val theme: Theme) : U
+         } else {
+             icon.visibility = View.GONE
+             textIcon.visibility = View.VISIBLE
+-            textIcon.text = getFirstCharacter(entry.label)
++            textIcon.text = entry.iconText ?: getFirstCharacter(entry.label)
+             textIcon.setTextColor(contentColor)
+         }
+         bkgDrawable.paint.color =
+diff --git a/plugin/rime/src/main/cpp/CMakeLists.txt b/plugin/rime/src/main/cpp/CMakeLists.txt
+index 6ee8e78c..d6de410b 100644
+--- a/plugin/rime/src/main/cpp/CMakeLists.txt
++++ b/plugin/rime/src/main/cpp/CMakeLists.txt
+@@ -15,11 +15,21 @@ find_package(Fcitx5Core MODULE)
+ find_package(Fcitx5Module MODULE)
+ 
+ set(Rime_VERSION "1.12.0")
++# PLIME: PLIME_RIME_PREFIX names a librime built with librime-lua against LuaJIT (android/build-rime-luajit.sh)
++if(PLIME_RIME_PREFIX)
++    set(RIME_LIBRARY "${PLIME_RIME_PREFIX}/lib/librime.a")
++    set(RIME_INCLUDE_DIR "${PLIME_RIME_PREFIX}/include")
++    set(RIME_LUA_LIBRARY "${PLIME_RIME_PREFIX}/lib/libluajit-5.1.a")
++else()
++    set(RIME_LIBRARY "${PREBUILT_DIR}/librime/${ANDROID_ABI}/lib/librime.a")
++    set(RIME_INCLUDE_DIR "${PREBUILT_DIR}/librime/${ANDROID_ABI}/include")
++    set(RIME_LUA_LIBRARY "${PREBUILT_DIR}/lua/${ANDROID_ABI}/lib/liblua_static.a")
++endif()
+ set(Rime_dependencies
+         log # glog links to android log
+         "${PREBUILT_DIR}/glog/${ANDROID_ABI}/lib/libglog.a"
+         "${PREBUILT_DIR}/leveldb/${ANDROID_ABI}/lib/libleveldb.a"
+-        "${PREBUILT_DIR}/lua/${ANDROID_ABI}/lib/liblua_static.a"
++        "${RIME_LUA_LIBRARY}"
+         "${PREBUILT_DIR}/marisa/${ANDROID_ABI}/lib/libmarisa.a"
+         "${PREBUILT_DIR}/opencc/${ANDROID_ABI}/lib/libopencc.a"
+         "${PREBUILT_DIR}/yaml-cpp/${ANDROID_ABI}/lib/libyaml-cpp.a"
+@@ -27,8 +37,8 @@ set(Rime_dependencies
+ 
+ add_library(Rime_static STATIC IMPORTED)
+ set_target_properties(Rime_static PROPERTIES
+-        IMPORTED_LOCATION "${PREBUILT_DIR}/librime/${ANDROID_ABI}/lib/librime.a"
+-        INTERFACE_INCLUDE_DIRECTORIES "${PREBUILT_DIR}/librime/${ANDROID_ABI}/include"
++        IMPORTED_LOCATION "${RIME_LIBRARY}"
++        INTERFACE_INCLUDE_DIRECTORIES "${RIME_INCLUDE_DIR}"
+         INTERFACE_LINK_LIBRARIES "${Rime_dependencies}"
+         )
+ 
+@@ -39,8 +49,18 @@ set(RIME_TARGET $<LINK_LIBRARY:WHOLE_ARCHIVE,Rime_static>)
+ set(RIME_DATA_DIR "${CMAKE_INSTALL_DATADIR}/rime-data")
+ add_subdirectory(fcitx5-rime)
+ 
++# PLIME: PLIME_RIME_DATA names PLIME's Rime data with its model (android/build.sh), which becomes Rime's shared data:
++# its default.yaml takes the place of the addon's, and its OpenCC files go beside OpenCC's own, which rime-data/opencc
++# links to
++if(PLIME_RIME_DATA)
++    install(DIRECTORY "${PLIME_RIME_DATA}/" DESTINATION "${FCITX_INSTALL_DATADIR}/rime-data"
++            COMPONENT prebuilt-assets PATTERN "opencc" EXCLUDE)
++    install(DIRECTORY "${PLIME_RIME_DATA}/opencc/" DESTINATION "${FCITX_INSTALL_DATADIR}/opencc"
++            COMPONENT prebuilt-assets)
++else()
++    install(FILES "default.yaml" DESTINATION "${FCITX_INSTALL_DATADIR}/rime-data" COMPONENT prebuilt-assets)
++endif()
+ install(FILES
+-        "default.yaml"
+         "rime-essay/essay.txt"
+         "rime-prelude/key_bindings.yaml"
+         "rime-prelude/punctuation.yaml"

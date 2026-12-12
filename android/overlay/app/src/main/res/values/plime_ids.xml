@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<resources>
+    <item name="button_plime_period" type="id"/>
+    <item name="button_plime_space_label" type="id"/>
+    <item name="button_plime_lock" type="id"/>
+</resources>

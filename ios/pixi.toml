@@ -1,0 +1,12 @@
+[workspace]
+name = "plime-ios"
+channels = ["conda-forge"]
+platforms = ["osx-arm64"]
+
+[dependencies]
+cmake = ">=4.3"
+ninja = "*"
+gettext = "*"
+pkg-config = "*"
+python = "*"
+librsvg = "*"

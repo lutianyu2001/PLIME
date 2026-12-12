@@ -1,0 +1,2 @@
+keys >= 5: n 2265  mean 53.9  median 55.2  p95 87.5  p99 107.7  max 206.8  over 100 ms 2.03%
+all keys: n 2665  mean 51.8  median 52.4  p95 86.3  p99 107.7  max 206.8  over 100 ms 1.88%

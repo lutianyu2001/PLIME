@@ -1,0 +1,5 @@
+"TITLE" = "PLIME Input Method";
+"STANDARD_TITLE" = "Standard model";
+"STANDARD_DESC" = "58 MB. Installed unless Large is ticked.";
+"LARGE_TITLE" = "Large model";
+"LARGE_DESC" = "22 MB. More accurate sentences.";

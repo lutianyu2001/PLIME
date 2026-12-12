@@ -1,0 +1,12 @@
+[workspace]
+name = "plime-macos-engine"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64"]
+
+# The build tools only. The compilers are Xcode's (clang, the macOS SDK), as fcitx-contrib's own builds use.
+[dependencies]
+cmake = "*"
+ninja = "*"
+extra-cmake-modules = "*"
+pkg-config = "*"
+gettext = "*"

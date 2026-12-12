@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>TITLE</title>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <allowed-os-versions>
+        <os-version min="13.3"/>
+    </allowed-os-versions>
+    <license file="LICENSE.txt"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <choices-outline>
+        <line choice="core"/>
+        <line choice="standard"/>
+        <line choice="large"/>
+    </choices-outline>
+    <!-- Fcitx5, the plugins, the Rime data and both models; always installed, not listed. -->
+    <choice id="core" visible="false" enabled="false" selected="true">
+        <pkg-ref id="org.plime.pkg.core"/>
+    </choice>
+    <!-- The model: one of the two, each running setup.sh with its model. The user ticks Large or leaves it; Standard
+         follows, shown but not clickable (two choices that each follow the other could not be ticked at all). -->
+    <choice id="standard" title="STANDARD_TITLE" description="STANDARD_DESC"
+            enabled="false" start_selected="true" selected="!choices.large.selected">
+        <pkg-ref id="org.plime.pkg.standard"/>
+    </choice>
+    <choice id="large" title="LARGE_TITLE" description="LARGE_DESC" start_selected="false">
+        <pkg-ref id="org.plime.pkg.large"/>
+    </choice>
+    <pkg-ref id="org.plime.pkg.core" version="@VERSION@" onConclusion="none">core.pkg</pkg-ref>
+    <pkg-ref id="org.plime.pkg.standard" version="@VERSION@" onConclusion="none">standard.pkg</pkg-ref>
+    <pkg-ref id="org.plime.pkg.large" version="@VERSION@" onConclusion="none">large.pkg</pkg-ref>
+</installer-gui-script>

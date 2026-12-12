@@ -1,0 +1,5 @@
+standard-1 ok: CPU 4% before, 2% after 10:56:05
+large-1 ok: CPU 6% before, 2% after 10:57:28
+standard-2 ok: CPU 1% before, 11% after 10:59:21
+large-2 ok: CPU 1% before, 6% after 11:00:45
+ALLDONE

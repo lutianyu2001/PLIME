@@ -1,0 +1,5 @@
+"TITLE" = "PLIME 输入法";
+"STANDARD_TITLE" = "标准模型";
+"STANDARD_DESC" = "58 MB。不勾大模型时安装。";
+"LARGE_TITLE" = "大模型";
+"LARGE_DESC" = "22 MB，整句更准。";
